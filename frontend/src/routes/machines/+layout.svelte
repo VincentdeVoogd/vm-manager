@@ -4,6 +4,7 @@
 	import { groupVms, POWER_COLOR, POWER_LABEL } from '#lib/format.ts';
 	import { liveStatus } from '#lib/live.svelte.ts';
 	import { vmStore } from '#lib/state.svelte.ts';
+	import { layout } from '#lib/ui.svelte.ts';
 	import type { HostInfo } from '#lib/types.ts';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
@@ -27,8 +28,24 @@
 </script>
 
 <div class="layout">
-	<aside aria-label="Virtuele machines">
-		<div class="list">
+	<aside aria-label="Virtuele machines" class:collapsed={layout.vmListCollapsed}>
+		<button
+			class="collapse"
+			type="button"
+			aria-expanded={!layout.vmListCollapsed}
+			aria-controls="vm-list"
+			aria-label={layout.vmListCollapsed ? 'VM-lijst uitklappen' : 'VM-lijst inklappen'}
+			title={layout.vmListCollapsed ? 'VM-lijst uitklappen' : 'VM-lijst inklappen'}
+			onclick={() => layout.toggleVmList()}
+		>
+			<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"
+				><rect x="3" y="4" width="18" height="16" rx="2"></rect><path d="M9 4v16"></path><path
+					d={layout.vmListCollapsed ? 'm13 10 2 2-2 2' : 'm16 10-2 2 2 2'}
+				></path></svg
+			>
+			<span class="collapse-text">{layout.vmListCollapsed ? 'Uitklappen' : 'Inklappen'}</span>
+		</button>
+		<div class="list" id="vm-list">
 			{#if !vmStore.loaded}
 				<p class="hint">VM's laden…</p>
 			{:else if vmStore.error}
@@ -47,6 +64,9 @@
 								<a
 									href={resolve('/machines/[id]', { id: vm.id })}
 									aria-current={vm.id === currentId ? 'page' : undefined}
+									title={layout.vmListCollapsed
+										? `${vm.name} (${POWER_LABEL[vm.power_state].toLowerCase()})`
+										: undefined}
 								>
 									<span class="dot" style:background={POWER_COLOR[vm.power_state].dot}></span>
 									<span class="name">{vm.name}</span>
@@ -120,6 +140,69 @@
 		position: sticky;
 		top: 56px;
 		height: calc(100vh - 56px);
+	}
+	aside {
+		transition: width 0.15s ease;
+	}
+	.collapse {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		align-self: flex-end;
+		background: none;
+		border: 1px solid transparent;
+		border-radius: var(--radius);
+		padding: 4px 6px;
+		margin: -6px 0 -10px;
+		font: inherit;
+		font-size: 12px;
+		color: var(--muted);
+		cursor: pointer;
+	}
+	.collapse:hover {
+		background: var(--surface-2);
+		color: var(--text);
+	}
+	.collapse:focus-visible {
+		outline: 2px solid var(--accent);
+	}
+	/* Ingeklapt: smalle strook met alleen de statusbolletjes. De namen blijven in de
+	   toegankelijkheidsboom (sr-only) en als tooltip. */
+	aside.collapsed {
+		width: 60px;
+		padding: 12px 8px;
+	}
+	aside.collapsed .collapse {
+		align-self: center;
+	}
+	aside.collapsed .collapse-text,
+	aside.collapsed .group-title,
+	aside.collapsed .state,
+	aside.collapsed .tpl,
+	aside.collapsed .lock,
+	aside.collapsed .host,
+	aside.collapsed .hint {
+		display: none;
+	}
+	aside.collapsed .name {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip: rect(0 0 0 0);
+	}
+	aside.collapsed li a {
+		justify-content: center;
+		padding: 10px 0;
+	}
+	aside.collapsed section + section {
+		border-top: 1px solid var(--border);
+		padding-top: 10px;
+	}
+	@media (prefers-reduced-motion: reduce) {
+		aside {
+			transition: none;
+		}
 	}
 	.list {
 		display: flex;

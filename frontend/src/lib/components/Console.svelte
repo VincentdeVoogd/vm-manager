@@ -36,6 +36,9 @@
 	let attempt = $state(0); // verhogen = opnieuw verbinden
 	let keyboardInVm = $state(false);
 	let fullscreen = $state(false);
+	let wrapEl = $state<HTMLDivElement>();
+	let footEl = $state<HTMLDivElement>();
+	let fitHeight = $state<number | null>(null);
 	let keysOpen = $state(false);
 	let toggling = $state(false);
 	let toggleError = $state<string | null>(null);
@@ -191,6 +194,30 @@
 	}
 
 	// ---- volledig scherm ----
+	// Het beeld vult de rest van het venster (geen witruimte op grote schermen): hoogte =
+	// van de bovenkant van het beeld tot onderaan, min de voetbalk. Opnieuw meten als het
+	// venster of de pagina erboven verandert (bv. een melding die verschijnt).
+	const MIN_SCREEN_HEIGHT = 360;
+	const BOTTOM_MARGIN = 20;
+	function measure() {
+		if (!wrapEl) return;
+		const top = wrapEl.getBoundingClientRect().top + window.scrollY;
+		const foot = footEl?.offsetHeight ?? 0;
+		const available = window.innerHeight - top - foot - BOTTOM_MARGIN;
+		fitHeight = Math.max(MIN_SCREEN_HEIGHT, Math.round(available));
+	}
+
+	onMount(() => {
+		measure();
+		window.addEventListener('resize', measure);
+		const observer = new ResizeObserver(() => measure());
+		observer.observe(document.body);
+		return () => {
+			window.removeEventListener('resize', measure);
+			observer.disconnect();
+		};
+	});
+
 	onMount(() => {
 		const handler = () => (fullscreen = document.fullscreenElement === rootEl);
 		document.addEventListener('fullscreenchange', handler);
@@ -297,7 +324,11 @@
 		</div>
 	{/if}
 
-	<div class="screen-wrap">
+	<div
+		class="screen-wrap"
+		bind:this={wrapEl}
+		style:height={!fullscreen && fitHeight ? `${fitHeight}px` : undefined}
+	>
 		<!-- noVNC tekent hierin; focusin/focusout volgen of het toetsenbord naar de VM gaat -->
 		<div
 			class="screen"
@@ -363,7 +394,7 @@
 		<div class="console-error" role="alert">{toggleError}</div>
 	{/if}
 
-	<div class="console-foot">
+	<div class="console-foot" bind:this={footEl}>
 		{#if status === 'connected'}
 			<span class="kbd-state" class:active={keyboardInVm}>
 				{keyboardInVm

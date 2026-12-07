@@ -7,6 +7,7 @@ sortering) op één plek staan.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from dataclasses import dataclass
 
 from app.models import Network, NetworkMember, NetworkType, VMDetail
@@ -70,8 +71,11 @@ def build_networks(
                 ensure(d)
     defs_by_id = {d.id: d for d in defs}
 
+    labels: dict[str, list[str]] = {}
     for vm in vms:
         for adapter in vm.adapters:
+            if adapter.label:
+                labels.setdefault(adapter.network_id, []).append(adapter.label)
             d = defs_by_id.get(adapter.network_id) or NetworkDef(
                 id=adapter.network_id, name=adapter.network_name, type=adapter.network_type
             )
@@ -92,5 +96,14 @@ def build_networks(
         if net.type == NetworkType.BRIDGED and any(m.connected for m in net.vms):
             net.warning = BRIDGED_WARNING
         net.vms.sort(key=lambda m: (m.vm_name.lower(), m.adapter_index))
+        net.label = _majority(labels.get(net.id, []))
 
     return sorted(networks.values(), key=_sort_key)
+
+
+def _majority(labels: list[str]) -> str | None:
+    """Meest gebruikte naam; bij gelijkspel alfabetisch de eerste (voorspelbaar)."""
+    if not labels:
+        return None
+    counts = Counter(labels)
+    return min(counts, key=lambda name: (-counts[name], name.lower()))

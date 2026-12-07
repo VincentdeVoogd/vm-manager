@@ -349,6 +349,7 @@ class VMwareBackend(HypervisorBackend):
                     mac=a.mac,
                     connected_at_power_on=a.start_connected,
                     device=a.device,
+                    label=None if a.connection_type == "pvn" else a.label,
                     ip=ctx.resolver.resolve(a.mac, tools_ips, ctx.subnet_of(net_id)),
                 )
             )

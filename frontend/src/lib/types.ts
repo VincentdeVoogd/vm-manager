@@ -20,6 +20,8 @@ export interface Adapter {
 	connected_at_power_on: boolean;
 	device: string | null;
 	ip: IpInfo;
+	/** Zelfgekozen netwerknaam uit Workstation (displayName), bv. "192.168.3.0" */
+	label: string | null;
 }
 
 export interface VMSummary {
@@ -77,6 +79,8 @@ export interface Network {
 	netmask: string | null;
 	gateway: string | null;
 	dhcp: boolean;
+	/** Zelfgekozen naam uit Workstation (meest gebruikte bij de adapters) */
+	label: string | null;
 	internet: boolean;
 	warning: string | null;
 	vms: NetworkMember[];

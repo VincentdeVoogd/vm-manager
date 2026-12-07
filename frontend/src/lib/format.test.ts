@@ -94,6 +94,7 @@ describe('netwerk', () => {
 			{
 				id: 'vmnet2',
 				name: 'VMnet2',
+				label: null,
 				type: 'custom',
 				subnet: null,
 				netmask: null,

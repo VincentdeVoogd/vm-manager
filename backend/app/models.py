@@ -65,6 +65,9 @@ class Adapter(BaseModel):
     mac: str | None
     connected_at_power_on: bool
     device: str | None = Field(default=None, description="Virtuele kaart, bv. e1000 of vmxnet3")
+    label: str | None = Field(
+        default=None, description="Zelfgekozen netwerknaam uit Workstation (displayName)"
+    )
     ip: IpInfo = IpInfo()
 
 
@@ -265,6 +268,10 @@ class Network(BaseModel):
     netmask: str | None = None
     gateway: str | None = None
     dhcp: bool = False
+    label: str | None = Field(
+        default=None,
+        description="Zelfgekozen naam uit Workstation: de meest gebruikte bij de adapters",
+    )
     internet: bool = Field(description="Directe internettoegang via VMware (NAT of bridged)")
     warning: str | None = None
     vms: list[NetworkMember] = []

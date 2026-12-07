@@ -58,7 +58,8 @@ het Workstation-venster (via vmrun).
 | `WS /api/vms/{id}/console/ws?ticket=…` | WebSocket ↔ VNC (TCP), voor noVNC |
 
 - `enable`/`disable` alleen als de VM **uit** staat (niet bij suspend) en niet versleuteld is.
-  Eerst een backup: `<naam>.vmx.vmm-backup-<datum>-<tijd>`. Zet altijd
+  Eerst een backup: `<naam>.vmx.vmm-backup-<datum>-<tijd>` (alleen de `.vmx`, ~4 KB; per VM
+  blijven de laatste 5 staan, oudere ruimt de backend op na een geslaagde wijziging). Zet altijd
   `RemoteDisplay.vnc.ip = "127.0.0.1"`: zonder die sleutel luistert VMware op 0.0.0.0 én [::]
   (gemeten met Workstation 26.0.1). Kiest een vrije poort (5901–5999) en een willekeurig wachtwoord
   van 8 tekens (VNC gebruikt er maar 8).

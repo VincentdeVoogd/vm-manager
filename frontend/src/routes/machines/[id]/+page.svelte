@@ -17,6 +17,7 @@
 		type ActionButton
 	} from '#lib/format.ts';
 	import { vmStore } from '#lib/state.svelte.ts';
+	import { layout } from '#lib/ui.svelte.ts';
 	import type { Network, VMDetail } from '#lib/types.ts';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
@@ -206,7 +207,35 @@
 				{/snippet}
 			</Console>
 
-			<div class="side-col">
+			{#if layout.detailsCollapsed}
+				<button
+					class="side-strip"
+					type="button"
+					aria-expanded="false"
+					aria-controls="side-col"
+					aria-label="Netwerk en snapshots uitklappen"
+					onclick={() => layout.toggleDetails()}
+				>
+					<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"
+						><path d="m15 6-6 6 6 6"></path></svg
+					>
+					<span>Netwerk &amp; snapshots</span>
+				</button>
+			{:else}
+			<div class="side-col" id="side-col">
+				<button
+					class="side-collapse"
+					type="button"
+					aria-expanded="true"
+					aria-controls="side-col"
+					aria-label="Netwerk en snapshots inklappen"
+					onclick={() => layout.toggleDetails()}
+				>
+					Inklappen
+					<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"
+						><path d="m9 6 6 6-6 6"></path></svg
+					>
+				</button>
 				<section class="side card" aria-labelledby="net-title">
 					<div class="side-head">
 						<h2 id="net-title">Netwerk van deze VM</h2>
@@ -224,7 +253,9 @@
 						<div class="adapter" class:disconnected={!a.connected_at_power_on}>
 							<div class="adapter-title">
 								<span class="swatch" style:background={style.color}></span>
-								Adapter {a.index + 1} → {a.network_name}
+								Adapter {a.index + 1} → {a.network_name}{#if net?.label ?? a.label}<span
+										class="net-label">· {net?.label ?? a.label}</span
+									>{/if}
 								{#if !a.connected_at_power_on}<span class="tag">niet verbonden</span>{/if}
 							</div>
 							<div class="muted small">
@@ -249,6 +280,7 @@
 				</section>
 				<Snapshots vm={vm} busy={busy !== null} onChanged={() => load(vm!.id)} />
 			</div>
+			{/if}
 		</div>
 	</div>
 {/if}
@@ -400,5 +432,53 @@
 	}
 	.small {
 		font-size: 12px;
+	}
+	.net-label {
+		font-weight: 500;
+		color: var(--text-2);
+	}
+	.side-collapse {
+		align-self: flex-end;
+		display: flex;
+		align-items: center;
+		gap: 4px;
+		margin: -8px 0 -10px;
+		padding: 4px 6px;
+		background: none;
+		border: 0;
+		border-radius: var(--radius);
+		font: inherit;
+		font-size: 12px;
+		color: var(--muted);
+		cursor: pointer;
+	}
+	.side-collapse:hover,
+	.side-strip:hover {
+		background: var(--surface-2);
+		color: var(--text);
+	}
+	.side-strip {
+		flex: 0 0 36px;
+		align-self: stretch;
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		gap: 10px;
+		padding: 12px 0;
+		background: var(--surface);
+		border: 1px solid var(--border);
+		border-radius: 12px;
+		font: inherit;
+		font-size: 12px;
+		font-weight: 500;
+		color: var(--muted);
+		cursor: pointer;
+	}
+	.side-strip span {
+		writing-mode: vertical-rl;
+	}
+	.side-collapse:focus-visible,
+	.side-strip:focus-visible {
+		outline: 2px solid var(--accent);
 	}
 </style>

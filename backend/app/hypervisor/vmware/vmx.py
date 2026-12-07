@@ -9,6 +9,7 @@ Schrijven gebeurt alleen via ``write_vmx_keys``: altijd eerst een backup, regele
 from __future__ import annotations
 
 import ipaddress
+import logging
 import os
 import re
 import shutil
@@ -16,6 +17,11 @@ import tempfile
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+
+log = logging.getLogger(__name__)
+
+# Zoveel .vmx-backups per VM bewaren we; oudere ruimt write_vmx_keys zelf op.
+BACKUPS_TO_KEEP = 5
 
 _LINE_RE = re.compile(r'^\s*([^=#\s][^=]*?)\s*=\s*"(.*)"\s*$')
 _ETH_RE = re.compile(r"^ethernet(\d+)\.present$")
@@ -50,6 +56,23 @@ class VmxAdapter:
     mac: str | None  # lowercase, met ':'
     start_connected: bool
     device: str | None
+    # Naam die Workstation bij de adapter bewaart (ethernetN.displayName), bv. "192.168.3.0".
+    # Workstation kent geen centrale naam per VMnet; dit is wat je in de VM-instellingen ziet.
+    label: str | None = None
+
+
+_GENERIC_LABEL_RE = re.compile(r"^(vmnet\d+|bridged|nat|host-?only|custom)$", re.IGNORECASE)
+
+
+def _adapter_label(value: str | None) -> str | None:
+    """Alleen een zelfgekozen naam; "VMnet3" e.d. zegt niets extra (en kan verouderd zijn
+    als de adapter later naar een ander VMnet verhuisde)."""
+    if value is None:
+        return None
+    value = value.strip()
+    if not value or _GENERIC_LABEL_RE.match(value) or not value.isprintable():
+        return None
+    return value[:64]
 
 
 def adapters_from_vmx(vmx: dict[str, str]) -> list[VmxAdapter]:
@@ -72,6 +95,7 @@ def adapters_from_vmx(vmx: dict[str, str]) -> list[VmxAdapter]:
                 mac=mac.lower() if mac else None,
                 start_connected=_is_true(vmx.get(p + "startconnected"), default=True),
                 device=vmx.get(p + "virtualdev"),
+                label=_adapter_label(vmx.get(p + "displayname")),
             )
         )
     return sorted(adapters, key=lambda a: a.index)
@@ -171,6 +195,41 @@ def _reserve_backup_path(path: Path, now: datetime) -> Path:
     raise VmxWriteError("Kon geen unieke backupnaam maken")
 
 
+_BACKUP_SUFFIX_RE = re.compile(r"(\d{8}-\d{6})(?:-(\d{1,3}))?")
+
+
+def _backup_order(path: Path, backup: Path) -> tuple[str, int] | None:
+    """(tijdstempel, volgnummer) als dit een backup is die wij maakten, anders None.
+    Op naam sorteren, niet op bestandsdatum: copy2 neemt de datum van de .vmx over."""
+    rest = backup.name.removeprefix(f"{path.name}.vmm-backup-")
+    if rest == backup.name:
+        return None
+    match = _BACKUP_SUFFIX_RE.fullmatch(rest)
+    if match is None:
+        return None
+    return match.group(1), int(match.group(2) or 0)
+
+
+def prune_backups(path: Path, keep: int = BACKUPS_TO_KEEP) -> list[Path]:
+    """Verwijder de oudste backups van deze .vmx tot er ``keep`` over zijn. Raakt alleen
+    bestanden met exact ons naampatroon aan (bv. niet ``...vmm-backup-experiment``).
+    Geeft de verwijderde paden terug; een fout bij opruimen is nooit fataal."""
+    ours = [
+        (order, f)
+        for f in path.parent.iterdir()
+        if f.is_file() and (order := _backup_order(path, f)) is not None
+    ]
+    ours.sort(key=lambda item: item[0])
+    removed: list[Path] = []
+    for _, old in ours[: max(len(ours) - keep, 0)]:
+        try:
+            old.unlink()
+            removed.append(old)
+        except OSError as exc:
+            log.warning("Oude backup %s niet verwijderd: %s", old.name, exc)
+    return removed
+
+
 def write_vmx_keys(
     path: Path, updates: dict[str, str | None], *, now: datetime | None = None
 ) -> Path:
@@ -200,6 +259,11 @@ def write_vmx_keys(
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
+    # Pas na een geslaagde wijziging opruimen: mislukt het schrijven, dan blijft alles staan.
+    try:
+        prune_backups(path)
+    except OSError as exc:
+        log.warning("Backups opruimen in %s mislukte: %s", path.parent, exc)
     return backup
 
 

@@ -93,7 +93,9 @@
 					<div class="bar" style:background={style.color}></div>
 					<div class="body">
 						<div class="title">
-							<h2 id="net-{net.id}">{net.name}</h2>
+							<h2 id="net-{net.id}">
+								{net.name}{#if net.label}<span class="label">· {net.label}</span>{/if}
+							</h2>
 							<span class="badge" style:background={style.badgeBg} style:color={style.badgeFg}
 								>{style.label}</span
 							>
@@ -280,5 +282,10 @@
 	.empty {
 		padding: 8px 0;
 		border-top: 1px solid #f3f4f6;
+	}
+	.label {
+		margin-left: 0.3em;
+		font-weight: 500;
+		color: var(--text-2);
 	}
 </style>
