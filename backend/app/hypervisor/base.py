@@ -16,6 +16,7 @@ from app.models import (
     HostInfo,
     Network,
     PowerAction,
+    SetupStatus,
     SnapshotList,
     VMDetail,
     VMSummary,
@@ -131,6 +132,14 @@ class HypervisorBackend(ABC):
 
     @abstractmethod
     async def get_host_info(self) -> HostInfo: ...
+
+    async def setup_status(self) -> SetupStatus:
+        """Klaar om te werken? Standaard ja (bv. FakeBackend)."""
+        return SetupStatus(ready=True, hypervisor=self.name)
+
+    async def configure_vmrest(self, user: str, password: str) -> SetupStatus:
+        """Gegevens voor de hypervisor-API instellen (alleen VMware)."""
+        raise ActionNotAllowed("Deze backend heeft geen instellingen nodig")
 
     async def close(self) -> None:  # noqa: B027 - optioneel om te overschrijven
         """Resources vrijgeven (HTTP-clients e.d.)."""

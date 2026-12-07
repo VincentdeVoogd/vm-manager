@@ -168,3 +168,14 @@ export interface EventsSession {
 	/** WebSocket-pad met eenmalig ticket (30 s geldig) */
 	ws_path: string;
 }
+
+/** GET /api/setup: kan de backend aan de slag, of moet het instelscherm eerst? */
+export interface SetupStatus {
+	ready: boolean;
+	hypervisor: string;
+	vmrest_configured: boolean | null;
+	vmrest_reachable: boolean;
+	authenticated: boolean;
+	user: string | null;
+	message: string | null;
+}

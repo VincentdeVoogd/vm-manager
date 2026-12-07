@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Alleen het hoofdvenster; geen bestands-, shell- of netwerkplugins.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

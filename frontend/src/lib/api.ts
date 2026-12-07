@@ -1,6 +1,7 @@
 // Client voor de lokale backend. Elk /api-request draagt het API-token mee
 // (zie backend/app/security.py): zonder token weigert de backend alles.
 
+import { runtime } from './runtime';
 import type {
 	CloneRequest,
 	ConsoleInfo,
@@ -9,6 +10,7 @@ import type {
 	HostInfo,
 	Network,
 	PowerAction,
+	SetupStatus,
 	SnapshotList,
 	VMDetail,
 	VMSummary
@@ -26,6 +28,9 @@ export class ApiError extends Error {
 }
 
 type FetchFn = typeof fetch;
+type Value = string | (() => string);
+
+const UNREACHABLE = 'Backend niet bereikbaar. Draait hij op 127.0.0.1:8765?';
 
 async function toError(response: Response): Promise<ApiError> {
 	let detail = `Fout ${response.status}`;
@@ -40,20 +45,22 @@ async function toError(response: Response): Promise<ApiError> {
 	}
 	if (response.status === 401) detail = 'API-token ontbreekt of klopt niet (zie VITE_API_TOKEN)';
 	if (response.status >= 500 && response.status !== 502 && detail.startsWith('Fout'))
-		detail = 'Backend niet bereikbaar. Draait hij op 127.0.0.1:8765?';
+		detail = UNREACHABLE;
 	return new ApiError(response.status, code, detail);
 }
 
-export function createApi(token: string, fetchFn: FetchFn = fetch, base = '/api') {
+/** Token en base mogen ook functies zijn: in de desktop-app zijn ze pas na het opstarten bekend. */
+export function createApi(token: Value, fetchFn: FetchFn = fetch, base: Value = '/api') {
+	const get = (v: Value) => (typeof v === 'function' ? v() : v);
 	async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 		const headers = new Headers(init.headers);
-		headers.set('Authorization', `Bearer ${token}`);
+		headers.set('Authorization', `Bearer ${get(token)}`);
 		if (init.body) headers.set('Content-Type', 'application/json');
 		let response: Response;
 		try {
-			response = await fetchFn(`${base}${path}`, { ...init, headers });
+			response = await fetchFn(`${get(base)}${path}`, { ...init, headers });
 		} catch {
-			throw new ApiError(0, 'network', 'Backend niet bereikbaar. Draait hij op 127.0.0.1:8765?');
+			throw new ApiError(0, 'network', UNREACHABLE);
 		}
 		if (!response.ok) throw await toError(response);
 		if (response.status === 204) return undefined as T; // geen inhoud (bv. na verwijderen)
@@ -113,11 +120,22 @@ export function createApi(token: string, fetchFn: FetchFn = fetch, base = '/api'
 			}),
 		eventsSession: () => request<EventsSession>('/events/session', { method: 'POST' }),
 		listNetworks: () => request<Network[]>('/networks'),
+		getSetup: () => request<SetupStatus>('/setup'),
+		/** Gegevens van 'vmrest -C'; de backend test ze en bewaart ze in Windows Credential Manager. */
+		setVmrest: (user: string, password: string) =>
+			request<SetupStatus>('/setup/vmrest', {
+				method: 'PUT',
+				body: JSON.stringify({ user, password })
+			}),
 		getHost: () => request<HostInfo>('/host')
 	};
 }
 
 export type Api = ReturnType<typeof createApi>;
 
-export const hasToken = Boolean(import.meta.env.VITE_API_TOKEN);
-export const api: Api = createApi(import.meta.env.VITE_API_TOKEN ?? '');
+export const hasToken = () => Boolean(runtime().token);
+export const api: Api = createApi(
+	() => runtime().token,
+	(...args) => fetch(...args),
+	() => `${runtime().base}/api`
+);

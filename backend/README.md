@@ -201,6 +201,37 @@ De backend leest daarnaast de subnets uit het register
 (`HKLM\SOFTWARE\VMware, Inc.\VMnetLib\VMnetConfig`): ook VMnets zonder DHCP of host-adapter
 (die vmrest niet kent) krijgen zo een subnet.
 
+## Desktop-app (mijlpaal 8)
+
+De desktop-app (`frontend/src-tauri`, Tauri v2) start de backend zelf als **sidecar**:
+`vmm-backend.exe --port <vrij> --parent-pid <venster>` met een willekeurig token in
+`VMM_API_TOKEN` (environment, niet op de commandline: die is zichtbaar voor elk proces).
+De frontend vraagt poort + token op via het Tauri-commando `backend_info`.
+
+| Maatregel | Waarom |
+|---|---|
+| Alleen `127.0.0.1`, vrije poort per start | niet bereikbaar vanaf het netwerk |
+| Nieuw token per start, CORS alleen `http://tauri.localhost` | andere websites/programma's kunnen de API niet gebruiken |
+| Job Object met kill-on-close + `--parent-pid` | venster weg (ook crash) = backend en vmrest weg |
+| CSP: `connect-src` alleen `127.0.0.1` | de frontend kan nergens anders naartoe praten |
+| Geen shell-/bestandsplugins in Tauri | kleinere aanvalsoppervlakte in het venster |
+
+**Eerste start**: `GET /api/setup` zegt of vmrest bereikbaar is en de gegevens kloppen. Zo niet,
+dan toont de app een instelscherm; `PUT /api/setup/vmrest` test de gegevens eerst tegen
+vmrest en bewaart ze pas daarna in Windows Credential Manager (`vm-manager-vmrest`). Draait
+vmrest niet, dan start de backend het zelf (en stopt het weer).
+Logs: `%LOCALAPPDATA%\VM Manager\logs\backend.log`.
+
+Bouwen (vanuit de repo-map, geen admin nodig; vereist uv, Node.js, Rust en de VS C++ Build
+Tools):
+
+```powershell
+.\build-desktop.ps1
+```
+
+De installer (`VM Manager_<versie>_x64-setup.exe`) installeert voor de hele pc en vraagt of de
+optionele IP-sniffer-service erbij moet.
+
 ## Testen
 
 ```powershell

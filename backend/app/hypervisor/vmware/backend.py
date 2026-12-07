@@ -7,6 +7,7 @@ import glob
 import ipaddress
 import logging
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -22,8 +23,9 @@ from app.hypervisor.base import (
     VMNotFound,
 )
 from app.hypervisor.vmware.netconfig import NatConfig, VMwareNetConfig
+from app.hypervisor.vmware.process import VmrestLauncher
 from app.hypervisor.vmware.snapshots import VmsdInfo, read_vmsd, without_missing_clones
-from app.hypervisor.vmware.vmrest import VmrestClient, VmrestVM, VmrestVmnet
+from app.hypervisor.vmware.vmrest import AuthCheck, VmrestClient, VmrestVM, VmrestVmnet
 from app.hypervisor.vmware.vmrun import Vmrun, VmrunError, normalize_path
 from app.hypervisor.vmware.vmx import (
     VmxAdapter,
@@ -46,6 +48,7 @@ from app.models import (
     PendingSnapshot,
     PowerAction,
     PowerState,
+    SetupStatus,
     Snapshot,
     SnapshotList,
     VMDetail,
@@ -157,10 +160,18 @@ class VMwareBackend(HypervisorBackend):
         vmrun: Vmrun | None = None,
         vmnet_cache_seconds: float = 30.0,
         sniffer: IpSnifferClient | None = None,
+        launcher: VmrestLauncher | None = None,
+        save_credentials: Callable[[str, str], None] | None = None,
+        vmrest_cfg: Path | None = None,
     ) -> None:
         self.vmrest = vmrest
         self.netconfig = netconfig
         self.sniffer = sniffer  # optionele IP-sniffer-service (alleen lezen)
+        # Instelscherm: vmrest zelf starten, gegevens bewaren (Credential Manager), en
+        # nagaan of 'vmrest -C' ooit gebeurde (dan bestaat vmrest.cfg in je profiel).
+        self.launcher = launcher
+        self._save_credentials = save_credentials
+        self._vmrest_cfg = vmrest_cfg
         self.vmrun = vmrun
         self._action_locks: dict[str, asyncio.Lock] = {}
         # vmrest GET /vmnet duurt ~2,3 s (gemeten met vmrest 1.3.1) en verandert zelden.
@@ -175,6 +186,53 @@ class VMwareBackend(HypervisorBackend):
 
     async def close(self) -> None:
         await self.vmrest.close()
+        if self.launcher is not None:
+            self.launcher.stop()
+
+    # ---------- instelscherm ----------
+
+    async def setup_status(self) -> SetupStatus:
+        check = await self.vmrest.check_auth()
+        if check == AuthCheck.UNREACHABLE and self.launcher is not None:
+            await self.launcher.ensure()
+            check = await self.vmrest.check_auth()
+        configured = self._vmrest_cfg.is_file() if self._vmrest_cfg else None
+        message = {
+            AuthCheck.OK: None,
+            AuthCheck.UNAUTHORIZED: "vmrest draait, maar gebruiker of wachtwoord ontbreekt of "
+            "klopt niet. Vul de gegevens in die je bij 'vmrest -C' koos.",
+            AuthCheck.UNREACHABLE: "vmrest is niet bereikbaar."
+            + (" Stel het eerst eenmalig in met 'vmrest -C'." if configured is False else ""),
+        }[check]
+        return SetupStatus(
+            ready=check == AuthCheck.OK,
+            hypervisor=self.name,
+            vmrest_configured=configured,
+            vmrest_reachable=check != AuthCheck.UNREACHABLE,
+            authenticated=check == AuthCheck.OK,
+            user=self.vmrest.user,
+            message=message,
+        )
+
+    async def configure_vmrest(self, user: str, password: str) -> SetupStatus:
+        """Gegevens eerst testen; alleen als vmrest ze aanvaardt, gebruiken en bewaren."""
+        credentials = (user, password)
+        check = await self.vmrest.check_auth(credentials)
+        if check == AuthCheck.UNREACHABLE and self.launcher is not None:
+            await self.launcher.ensure()
+            check = await self.vmrest.check_auth(credentials)
+        if check == AuthCheck.UNREACHABLE:
+            raise HypervisorUnavailable(
+                "vmrest is niet bereikbaar. Stel het eenmalig in met 'vmrest -C' "
+                "en probeer opnieuw."
+            )
+        if check == AuthCheck.UNAUTHORIZED:
+            raise ActionFailed("vmrest weigert deze gebruiker of dit wachtwoord.")
+        self.vmrest.set_credentials(credentials)
+        if self._save_credentials is not None:
+            await asyncio.to_thread(self._save_credentials, user, password)
+        log.info("vmrest-gegevens ingesteld voor gebruiker %s", user)  # nooit het wachtwoord
+        return await self.setup_status()
 
     # ---------- helpers ----------
 

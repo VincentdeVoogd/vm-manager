@@ -3,6 +3,7 @@
 	// Ctrl+Alt om los te komen. Het toetsenbord gaat alleen naar de VM als de console focus heeft.
 	import RFB from '@novnc/novnc';
 	import { api, ApiError } from '#lib/api.ts';
+	import { backendLocation, runtime } from '#lib/runtime.ts';
 	import {
 		comboEvents,
 		KEY_COMBOS,
@@ -109,7 +110,7 @@
 		try {
 			const session = await api.consoleSession(id);
 			if (isCancelled() || !screenEl) return;
-			const r = new RFB(screenEl, wsUrl(session.ws_path, location), {
+			const r = new RFB(screenEl, wsUrl(session.ws_path, backendLocation(runtime(), location)), {
 				credentials: session.password ? { password: session.password } : undefined,
 				wsProtocols: ['binary']
 			});

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+from enum import StrEnum
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -69,6 +70,12 @@ class VmrestNicIps(_Model):
     nics: list[VmrestNicIp] = Field(default_factory=list)
 
 
+class AuthCheck(StrEnum):
+    OK = "ok"
+    UNAUTHORIZED = "unauthorized"  # vmrest draait, maar weigert gebruiker/wachtwoord
+    UNREACHABLE = "unreachable"  # vmrest draait niet (of niet op deze poort)
+
+
 class VmrestError(HypervisorError):
     """Fout van vmrest, met VMware's eigen code en bericht (bv. 110 = VM versleuteld)."""
 
@@ -101,6 +108,7 @@ class VmrestClient:
         timeout: float = 10.0,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
+        self.user: str | None = credentials[0] if credentials else None
         self._client = httpx.AsyncClient(
             base_url=base_url.rstrip("/"),
             auth=credentials,
@@ -111,6 +119,24 @@ class VmrestClient:
 
     async def close(self) -> None:
         await self._client.aclose()
+
+    def set_credentials(self, credentials: tuple[str, str]) -> None:
+        """Andere gebruiker/wachtwoord gebruiken (na het instelscherm), zonder herstart."""
+        self._client.auth = httpx.BasicAuth(*credentials)
+        self.user = credentials[0]
+
+    async def check_auth(self, credentials: tuple[str, str] | None = None) -> AuthCheck:
+        """Draait vmrest, en worden deze (of de huidige) gegevens aanvaard?"""
+        extra: dict[str, object] = {}
+        if credentials is not None:
+            extra["auth"] = httpx.BasicAuth(*credentials)
+        try:
+            response = await self._client.get("/vms", **extra)  # type: ignore[arg-type]
+        except (httpx.TransportError, httpx.TimeoutException):
+            return AuthCheck.UNREACHABLE
+        if response.status_code == 401:
+            return AuthCheck.UNAUTHORIZED
+        return AuthCheck.OK
 
     async def _request(
         self,

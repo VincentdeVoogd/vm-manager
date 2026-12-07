@@ -21,7 +21,7 @@ from app.hypervisor.base import (
     SnapshotNotFound,
     VMNotFound,
 )
-from app.routers import clones, console, events, host, networks, snapshots, vms
+from app.routers import clones, console, events, host, networks, setup, snapshots, vms
 from app.security import require_token
 from app.services.console import TicketStore
 from app.services.status import StatusMonitor
@@ -35,8 +35,10 @@ def build_backend(settings: Settings) -> HypervisorBackend:
 
         return FakeBackend()
 
+    from app.config import save_vmrest_credentials
     from app.hypervisor.vmware.backend import VMwareBackend
     from app.hypervisor.vmware.netconfig import VMwareNetConfig
+    from app.hypervisor.vmware.process import VmrestLauncher
     from app.hypervisor.vmware.registry import read_vmnets
     from app.hypervisor.vmware.vmrest import VmrestClient
     from app.hypervisor.vmware.vmrun import Vmrun
@@ -49,11 +51,18 @@ def build_backend(settings: Settings) -> HypervisorBackend:
             "of bewaar ze in Windows Credential Manager (service '%s').",
             "vm-manager-vmrest",
         )
+    vmrest = VmrestClient(settings.vmrest_url, credentials, timeout=settings.vmrest_timeout)
+    launcher = None
+    if settings.vmrest_autostart:
+        launcher = VmrestLauncher(vmrest, settings.vmrest_path, settings.vmrest_url)
     return VMwareBackend(
-        VmrestClient(settings.vmrest_url, credentials, timeout=settings.vmrest_timeout),
+        vmrest,
         VMwareNetConfig(settings.vmware_data_dir, settings.vmware_user_dir, read_vmnets),
         Vmrun(settings.vmrun_path, timeout=settings.vmrun_timeout),
         sniffer=IpSnifferClient() if settings.ip_sniffer else None,
+        launcher=launcher,
+        save_credentials=save_vmrest_credentials,
+        vmrest_cfg=settings.vmrest_cfg_path,
     )
 
 
@@ -66,15 +75,9 @@ def create_app(
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.backend = backend or build_backend(settings)
         app.state.status_monitor = StatusMonitor(app.state.backend, settings.status_interval)
-        vmrest_proc = None
-        if settings.vmrest_autostart and settings.hypervisor == "vmware":
-            from app.hypervisor.vmware.backend import VMwareBackend
-            from app.hypervisor.vmware.process import ensure_vmrest_running
-
-            if isinstance(app.state.backend, VMwareBackend):
-                vmrest_proc = await ensure_vmrest_running(
-                    app.state.backend.vmrest, settings.vmrest_path, settings.vmrest_url
-                )
+        launcher = getattr(app.state.backend, "launcher", None)
+        if launcher is not None:
+            await launcher.ensure()  # vmrest starten als het niet draait (desktop-app)
         if settings.api_token is None:
             # Bewust print i.p.v. logger: dit token is nodig voor de frontend in dev.
             print(f"\n  VM Manager API-token (deze sessie): {app.state.api_token}\n")  # noqa: T201
@@ -82,9 +85,7 @@ def create_app(
             yield
         finally:
             await app.state.status_monitor.close()
-            await app.state.backend.close()
-            if vmrest_proc is not None:
-                vmrest_proc.terminate()
+            await app.state.backend.close()  # stopt ook een vmrest die wij startten
 
     app = FastAPI(title="VM Manager", version="0.1.0", lifespan=lifespan)
     app.state.api_token = settings.effective_api_token
@@ -136,6 +137,7 @@ def create_app(
     api.include_router(snapshots.router)
     api.include_router(clones.router)
     api.include_router(events.router)
+    api.include_router(setup.router)
     app.include_router(api)
     app.include_router(console.ws_router)  # eigen controle: ticket + Origin
     app.include_router(events.ws_router)  # idem

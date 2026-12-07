@@ -5,8 +5,12 @@
 	import '../app.css';
 	import favicon from '#lib/assets/favicon.svg';
 	import { onMount } from 'svelte';
-	import { hasToken } from '#lib/api.ts';
+	import { api, ApiError, hasToken } from '#lib/api.ts';
 	import CommandPalette from '#lib/components/CommandPalette.svelte';
+	import Setup from '#lib/components/Setup.svelte';
+	import { waitForSetup } from '#lib/startup.ts';
+	import { initRuntime } from '#lib/runtime.ts';
+	import type { SetupStatus } from '#lib/types.ts';
 	import { liveStatus } from '#lib/live.svelte.ts';
 	import { vmStore } from '#lib/state.svelte.ts';
 	import { resolve } from '$app/paths';
@@ -15,15 +19,39 @@
 
 	let { children }: LayoutProps = $props();
 	let paletteOpen = $state(false);
+	// starting → (setup →) ready. In de desktop-app start de backend net tegelijk met het venster.
+	let phase = $state<'starting' | 'setup' | 'ready' | 'error'>('starting');
+	let setup = $state<SetupStatus | null>(null);
+	let startError = $state<string | null>(null);
 
 	const nav = [
 		{ href: resolve('/machines'), label: 'Machines', match: '/machines' },
 		{ href: resolve('/networks'), label: 'Netwerken', match: '/networks' }
 	];
 
-	onMount(() => {
+	function startApp() {
+		phase = 'ready';
 		vmStore.refresh(); // meteen een lijst, ook als de WebSocket nog verbindt
 		liveStatus.start();
+	}
+
+	async function boot() {
+		phase = 'starting';
+		startError = null;
+		try {
+			await initRuntime();
+			if (!hasToken()) return startApp(); // dev zonder token: toon de waarschuwing hieronder
+			setup = await waitForSetup(() => api.getSetup());
+			if (setup.ready) startApp();
+			else phase = 'setup';
+		} catch (err) {
+			startError = err instanceof ApiError || err instanceof Error ? err.message : String(err);
+			phase = 'error';
+		}
+	}
+
+	onMount(() => {
+		boot();
 		return () => liveStatus.stop();
 	});
 
@@ -77,18 +105,32 @@
 		</button>
 	</header>
 
-	{#if !hasToken}
-		<div class="alert warning token" role="alert">
-			<strong>Geen API-token ingesteld.</strong> Zet <code>VITE_API_TOKEN</code> in
-			<code>frontend/.env.local</code> (zelfde waarde als <code>VMM_API_TOKEN</code> van de backend)
-			en herstart <code>npm run dev</code>.
+	{#if phase === 'starting'}
+		<p class="center" role="status">VM Manager start…</p>
+	{:else if phase === 'error'}
+		<div class="center">
+			<div class="alert error" role="alert">
+				<strong>Kan de backend niet bereiken.</strong>
+				{startError}
+			</div>
+			<button class="btn" type="button" onclick={boot}>Opnieuw proberen</button>
 		</div>
-	{/if}
+	{:else if phase === 'setup' && setup}
+		<Setup status={setup} onReady={startApp} />
+	{:else}
+		{#if !hasToken()}
+			<div class="alert warning token" role="alert">
+				<strong>Geen API-token ingesteld.</strong> Zet <code>VITE_API_TOKEN</code> in
+				<code>frontend/.env.local</code> (zelfde waarde als <code>VMM_API_TOKEN</code> van de
+				backend) en herstart <code>npm run dev</code>.
+			</div>
+		{/if}
 
-	{@render children()}
+		{@render children()}
+	{/if}
 </div>
 
-{#if paletteOpen}
+{#if paletteOpen && phase === 'ready'}
 	<CommandPalette onClose={() => (paletteOpen = false)} />
 {/if}
 
@@ -184,5 +226,15 @@
 	}
 	.token {
 		margin: 12px 20px 0;
+	}
+	.center {
+		margin: 64px auto;
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		gap: 12px;
+		color: var(--muted);
+		max-width: 560px;
+		padding: 0 20px;
 	}
 </style>

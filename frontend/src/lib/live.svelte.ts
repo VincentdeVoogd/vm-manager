@@ -4,6 +4,7 @@
 
 import { api } from './api';
 import { wsUrl } from './console';
+import { backendLocation, runtime } from './runtime';
 import { vmStore } from './state.svelte';
 import type { StatusEvent } from './types';
 
@@ -45,7 +46,7 @@ class LiveStatus {
 			return;
 		}
 		if (!this.#running) return;
-		const ws = new WebSocket(wsUrl(path, location));
+		const ws = new WebSocket(wsUrl(path, backendLocation(runtime(), location)));
 		this.#ws = ws;
 		ws.onopen = () => {
 			this.#attempt = 0;

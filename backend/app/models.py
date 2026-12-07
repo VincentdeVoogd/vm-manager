@@ -8,7 +8,7 @@ from __future__ import annotations
 from datetime import datetime
 from enum import StrEnum
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, SecretStr, field_validator
 
 
 class PowerState(StrEnum):
@@ -322,3 +322,25 @@ class DhcpLease(BaseModel):
     starts: datetime | None = None
     ends: datetime | None = None
     hostname: str | None = None
+
+
+class SetupStatus(BaseModel):
+    """Is de backend klaar om met VMware te praten? Voor het instelscherm van de app."""
+
+    ready: bool
+    hypervisor: str
+    vmrest_configured: bool | None = Field(
+        default=None, description="Is 'vmrest -C' ooit uitgevoerd (vmrest.cfg bestaat)?"
+    )
+    vmrest_reachable: bool = False
+    authenticated: bool = False
+    user: str | None = None
+    message: str | None = None
+
+
+class VmrestCredentials(BaseModel):
+    """Gebruiker + wachtwoord zoals ingesteld met 'vmrest -C'."""
+
+    # Basic auth: een ':' in de gebruikersnaam kan niet, en geen spaties of stuurtekens.
+    user: str = Field(min_length=1, max_length=64, pattern=r"^[^\s:\x00-\x1f]+$")
+    password: SecretStr = Field(min_length=1, max_length=256)

@@ -81,6 +81,11 @@ class Settings(BaseSettings):
             return self.api_token.get_secret_value()
         return secrets.token_urlsafe(32)
 
+    @property
+    def vmrest_cfg_path(self) -> Path:
+        """Hier bewaart 'vmrest -C' zijn (gehashte) gegevens."""
+        return Path.home() / "vmrest.cfg"
+
     def vmrest_credentials(self) -> tuple[str, str] | None:
         """Gebruiker + wachtwoord voor vmrest: eerst env, dan Windows Credential Manager."""
         if self.vmrest_user and self.vmrest_password:
@@ -94,3 +99,10 @@ class Settings(BaseSettings):
         if cred is None:
             return None
         return cred.username, cred.password
+
+
+def save_vmrest_credentials(user: str, password: str) -> None:
+    """Bewaar in Windows Credential Manager (nooit in een bestand of log)."""
+    import keyring
+
+    keyring.set_password(KEYRING_SERVICE, user, password)
