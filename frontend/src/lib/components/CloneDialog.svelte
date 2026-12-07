@@ -179,7 +179,7 @@
 		box-shadow: 0 20px 50px rgb(0 0 0 / 0.2);
 	}
 	dialog::backdrop {
-		background: rgb(15 23 42 / 0.4);
+		background: var(--overlay);
 	}
 	form {
 		display: flex;
@@ -208,7 +208,7 @@
 		padding: 0 10px;
 		font: inherit;
 		font-weight: 400;
-		background: #fff;
+		background: var(--surface);
 	}
 	input[aria-invalid='true'] {
 		border-color: var(--danger);

@@ -181,7 +181,7 @@
 		overflow: visible;
 	}
 	dialog::backdrop {
-		background: rgb(15 23 42 / 0.4);
+		background: var(--overlay);
 	}
 	.panel {
 		background: var(--surface);

@@ -195,7 +195,7 @@
 	input:focus-visible {
 		outline: 0;
 		border-color: var(--accent);
-		box-shadow: 0 0 0 3px #dbeafe;
+		box-shadow: 0 0 0 3px var(--focus-ring);
 	}
 	.actions {
 		display: flex;

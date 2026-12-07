@@ -266,7 +266,7 @@
 		width: 12px;
 		height: 12px;
 		margin-top: 2px;
-		border: 2px solid #bfdbfe;
+		border: 2px solid var(--info-border);
 		border-top-color: var(--accent);
 		border-radius: 50%;
 		animation: spin 0.9s linear infinite;
@@ -320,7 +320,7 @@
 		background: var(--border-strong);
 	}
 	.current .dot {
-		background: var(--accent);
+		background: var(--accent-bg);
 	}
 	.name {
 		font-size: 13px;
@@ -331,7 +331,7 @@
 		font-size: 11px;
 		font-weight: 600;
 		color: #fff;
-		background: var(--accent);
+		background: var(--accent-bg);
 		border-radius: 999px;
 		padding: 1px 7px;
 	}
@@ -342,7 +342,7 @@
 	}
 	.clones {
 		font-size: 12px;
-		color: #6d28d9;
+		color: var(--tag-fg);
 	}
 	.node-actions {
 		display: flex;

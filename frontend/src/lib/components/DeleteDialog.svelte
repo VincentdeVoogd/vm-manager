@@ -105,7 +105,7 @@
 		box-shadow: 0 20px 50px rgb(0 0 0 / 0.2);
 	}
 	dialog::backdrop {
-		background: rgb(15 23 42 / 0.4);
+		background: var(--overlay);
 	}
 	form {
 		display: flex;
@@ -128,7 +128,7 @@
 		font-size: 13px;
 		line-height: 1.45;
 		color: var(--danger);
-		background: #fef2f2;
+		background: var(--error-bg);
 		border: 1px solid var(--danger-border);
 		border-radius: var(--radius);
 		padding: 8px 10px;
