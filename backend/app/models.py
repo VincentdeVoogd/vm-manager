@@ -58,6 +58,10 @@ class VMSummary(BaseModel):
     guest_os: str | None = None
     cpus: int | None = None
     memory_mb: int | None = None
+    encrypted: bool = Field(
+        default=False,
+        description="Versleutelde VM (bv. door vTPM): vmrest en de .vmx geven dan weinig prijs",
+    )
 
 
 class VMDetail(VMSummary):
@@ -74,6 +78,7 @@ class NetworkMember(BaseModel):
     power_state: PowerState
     adapter_index: int
     mac: str | None
+    connected: bool = Field(description="Adapter verbonden bij opstarten")
     ip: IpInfo
 
 

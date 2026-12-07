@@ -71,6 +71,11 @@ def adapters_from_vmx(vmx: dict[str, str]) -> list[VmxAdapter]:
     return sorted(adapters, key=lambda a: a.index)
 
 
+def is_encrypted(vmx: dict[str, str]) -> bool:
+    """Versleutelde VM's hebben een keySafe; de meeste config zit dan in encryption.data."""
+    return "encryption.keysafe" in vmx
+
+
 def guest_info(vmx: dict[str, str]) -> tuple[str | None, str | None, int | None, int | None]:
     """(displayName, guestOS, CPU's, geheugen in MB) uit de .vmx."""
 

@@ -14,12 +14,12 @@ from app.hypervisor.vmware.vmrest import VmrestClient
 from app.models import IpSource, NetworkType, PowerState
 
 BASE = "http://127.0.0.1:8697/api"
-ROUTER, KALI = "ROUTERID0001", "KALIID000001"
+ROUTER, KALI, ENC = "ROUTERID0001", "KALIID000001", "ENCRYPTED001"
 
 
 @pytest.fixture
 def vm_dir(tmp_path: Path, fixtures: Path) -> Path:
-    for name in ("router.vmx", "kali.vmx"):
+    for name in ("router.vmx", "kali.vmx", "encrypted.vmx"):
         shutil.copy(fixtures / name, tmp_path / name)
     return tmp_path
 
@@ -31,7 +31,12 @@ def mock_vmrest(vm_dir: Path):
             json=[
                 {"id": ROUTER, "path": str(vm_dir / "router.vmx")},
                 {"id": KALI, "path": str(vm_dir / "kali.vmx")},
+                {"id": ENC, "path": str(vm_dir / "encrypted.vmx")},
             ]
+        )
+        # Echt antwoord van vmrest 1.3.1 voor een versleutelde VM
+        m.get(f"/vms/{ENC}/power").respond(
+            500, json={"Code": 110, "Message": "The virtual machine is encrypted"}
         )
         m.get(f"/vms/{ROUTER}/power").respond(json={"power_state": "poweredOn"})
         m.get(f"/vms/{KALI}/power").respond(json={"power_state": "poweredOn"})
@@ -79,9 +84,10 @@ async def backend(fixtures: Path):
 
 async def test_list_vms(backend, mock_vmrest) -> None:
     vms = await backend.list_vms()
-    assert [(v.name, v.cpus, v.power_state) for v in vms] == [
-        ("Kali", 4, PowerState.ON),
-        ("Router", 1, PowerState.ON),
+    assert [(v.name, v.cpus, v.power_state, v.encrypted) for v in vms] == [
+        ("Kali", 4, PowerState.ON, False),
+        ("Router", 1, PowerState.ON, False),
+        ("Windows", 2, PowerState.UNKNOWN, True),
     ]
     # Basic auth wordt meegestuurd
     assert mock_vmrest.calls[0].request.headers["authorization"].startswith("Basic ")
@@ -104,6 +110,33 @@ async def test_get_vm_adapters_and_ip_sources(backend, mock_vmrest) -> None:
     assert kali.adapters[0].ip.address == "10.2.0.10"
     assert kali.adapters[0].ip.source == IpSource.TOOLS
     assert kali.adapters[1].network_type == NetworkType.BRIDGED
+
+
+async def test_encrypted_vm_has_no_guessed_adapters(backend, mock_vmrest) -> None:
+    vm = await backend.get_vm(ENC)
+    # ethernet0.present staat in klare tekst, maar connectionType zit in encryption.data:
+    # niet terugvallen op "bridged".
+    assert vm.encrypted and vm.adapters == []
+
+
+async def test_vmnet_only_in_dhcp_conf_is_hidden_when_unused(backend, mock_vmrest) -> None:
+    # vmrest kent vmnet1 niet (geen host-adapter), vmnetdhcp.conf nog wel: overblijfsel.
+    mock_vmrest.get("/vmnet").respond(
+        json={
+            "vmnets": [
+                {
+                    "name": "vmnet3",
+                    "type": "nat",
+                    "dhcp": "true",
+                    "subnet": "192.168.92.0",
+                    "mask": "255.255.255.0",
+                }
+            ]
+        }
+    )
+    nets = {n.id: n for n in await backend.list_networks()}
+    assert "vmnet1" not in nets
+    assert nets["vmnet3"].type == NetworkType.NAT
 
 
 async def test_networks(backend, mock_vmrest) -> None:

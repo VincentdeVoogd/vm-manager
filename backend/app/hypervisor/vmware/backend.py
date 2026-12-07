@@ -16,7 +16,13 @@ from app.hypervisor.base import (
 )
 from app.hypervisor.vmware.netconfig import NatConfig, VMwareNetConfig
 from app.hypervisor.vmware.vmrest import VmrestClient, VmrestVM, VmrestVmnet
-from app.hypervisor.vmware.vmx import VmxAdapter, adapters_from_vmx, guest_info, read_vmx
+from app.hypervisor.vmware.vmx import (
+    VmxAdapter,
+    adapters_from_vmx,
+    guest_info,
+    is_encrypted,
+    read_vmx,
+)
 from app.models import (
     Adapter,
     HostInfo,
@@ -58,6 +64,15 @@ class _NetContext:
     lan_names: dict[str, str]
     resolver: IpResolver
     vmnet_types: dict[str, NetworkType] = field(default_factory=dict)
+
+    def subnet_of(self, network_id: str) -> ipaddress.IPv4Network | None:
+        d = self.defs.get(network_id)
+        if not d or not d.subnet or not d.netmask:
+            return None
+        try:
+            return ipaddress.IPv4Network(f"{d.subnet}/{d.netmask}", strict=False)
+        except ValueError:
+            return None
 
     def network_for(self, a: VmxAdapter) -> tuple[str, str, NetworkType]:
         """(network_id, naam, type) voor een adapter uit de .vmx."""
@@ -156,15 +171,21 @@ class VMwareBackend(HypervisorBackend):
         }
         for v in vmnets:
             defs[v.name.lower()] = self._def_from_vmrest(v, nat)
-        # Aanvullen/terugvallen op vmnetdhcp.conf en vmnetnat.conf
+        # Aanvullen/terugvallen op vmnetdhcp.conf en vmnetnat.conf. Een VMnet dat wel in
+        # vmnetdhcp.conf staat maar niet in vmrest, heeft geen host-adapter (meer): dat is
+        # vaak een overblijfsel, dus alleen tonen als er een VM aan hangt.
         for vmnet, sub in dhcp_subnets.items():
             d = defs.get(vmnet)
             if d is None:
                 is_nat = nat is not None and nat.device == vmnet
+                if is_nat:
+                    guess = NetworkType.NAT
+                elif vmnets:
+                    guess = NetworkType.CUSTOM
+                else:  # vmrest /vmnet faalde: beste gok
+                    guess = NetworkType.HOST_ONLY
                 d = defs[vmnet] = NetworkDef(
-                    id=vmnet,
-                    name=_vmnet_label(vmnet),
-                    type=NetworkType.NAT if is_nat else NetworkType.HOST_ONLY,
+                    id=vmnet, name=_vmnet_label(vmnet), type=guess, optional=not is_nat
                 )
             d.subnet = d.subnet or sub.subnet
             d.netmask = d.netmask or sub.netmask
@@ -215,9 +236,11 @@ class VMwareBackend(HypervisorBackend):
         power = await self._power(vm.id)
         tools_ips = await self._tools_ips(vm.id) if power == PowerState.ON else None
         name, guest_os, cpus, memory = guest_info(vmx)
+        encrypted = is_encrypted(vmx)
 
         adapters = []
-        for a in adapters_from_vmx(vmx):
+        # Bij een versleutelde VM zit de netwerkconfig in encryption.data: niet gokken.
+        for a in [] if encrypted else adapters_from_vmx(vmx):
             net_id, net_name, net_type = ctx.network_for(a)
             adapters.append(
                 Adapter(
@@ -228,7 +251,7 @@ class VMwareBackend(HypervisorBackend):
                     mac=a.mac,
                     connected_at_power_on=a.start_connected,
                     device=a.device,
-                    ip=ctx.resolver.resolve(a.mac, tools_ips),
+                    ip=ctx.resolver.resolve(a.mac, tools_ips, ctx.subnet_of(net_id)),
                 )
             )
         return VMDetail(
@@ -238,6 +261,7 @@ class VMwareBackend(HypervisorBackend):
             guest_os=guest_os,
             cpus=cpus,
             memory_mb=memory,
+            encrypted=encrypted,
             path=vm.path,
             tools_running=(tools_ips is not None) if power == PowerState.ON else None,
             adapters=adapters,
@@ -258,6 +282,7 @@ class VMwareBackend(HypervisorBackend):
                 guest_os=guest_os,
                 cpus=cpus,
                 memory_mb=memory,
+                encrypted=is_encrypted(vmx),
             )
 
         result = await asyncio.gather(*(summary(vm) for vm in vms))

@@ -31,6 +31,7 @@ class NetworkDef:
     netmask: str | None = None
     gateway: str | None = None
     dhcp: bool = False
+    optional: bool = False  # alleen tonen als er een VM aan hangt
 
 
 def _sort_key(net: Network) -> tuple[int, int, str]:
@@ -65,7 +66,8 @@ def build_networks(
 
     if include_unused:
         for d in defs:
-            ensure(d)
+            if not d.optional:
+                ensure(d)
     defs_by_id = {d.id: d for d in defs}
 
     for vm in vms:
@@ -80,12 +82,14 @@ def build_networks(
                     power_state=vm.power_state,
                     adapter_index=adapter.index,
                     mac=adapter.mac,
+                    connected=adapter.connected_at_power_on,
                     ip=adapter.ip,
                 )
             )
 
     for net in networks.values():
-        if net.type == NetworkType.BRIDGED and net.vms:
+        # Een niet-verbonden adapter maakt de VM niet zichtbaar op het thuisnetwerk.
+        if net.type == NetworkType.BRIDGED and any(m.connected for m in net.vms):
             net.warning = BRIDGED_WARNING
         net.vms.sort(key=lambda m: (m.vm_name.lower(), m.adapter_index))
 

@@ -23,9 +23,10 @@ async def ensure_vmrest_running(
         return None
     port = str(urlparse(vmrest_url).port or 8697)
     log.info("vmrest niet bereikbaar; start %s op 127.0.0.1:%s", vmrest_path, port)
-    # Argumentenlijst, nooit shell=True. Alleen op 127.0.0.1 binden.
+    # Argumentenlijst, nooit shell=True. vmrest 1.3 kent geen -i (bind-adres), maar luistert
+    # standaard alleen op 127.0.0.1 (gecontroleerd met netstat).
     proc = subprocess.Popen(  # noqa: S603
-        [str(vmrest_path), "-i", "127.0.0.1", "-p", port],
+        [str(vmrest_path), "-p", port],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),

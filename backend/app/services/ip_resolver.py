@@ -6,6 +6,7 @@ De bron gaat mee naar de UI, zodat je ziet hoe betrouwbaar het IP is.
 
 from __future__ import annotations
 
+import ipaddress
 from datetime import UTC, datetime
 
 from app.models import DhcpLease, IpInfo, IpSource
@@ -26,7 +27,15 @@ class IpResolver:
         self.mac_to_ip = {normalize_mac(k): v for k, v in (mac_to_ip or {}).items()}
         self.now = now or datetime.now(UTC)
 
-    def resolve(self, mac: str | None, tools_ips: dict[str, str] | None = None) -> IpInfo:
+    def resolve(
+        self,
+        mac: str | None,
+        tools_ips: dict[str, str] | None = None,
+        network: ipaddress.IPv4Network | None = None,
+    ) -> IpInfo:
+        """``network`` = subnet van het netwerk waar de adapter nu aan hangt. Leases en
+        mactoip tellen alleen als het IP daarin valt: een VM die van netwerk wisselde,
+        houdt anders een oude lease uit het vorige netwerk."""
         if not mac:
             return IpInfo(detail="Adapter heeft geen MAC-adres")
         mac = normalize_mac(mac)
@@ -34,15 +43,28 @@ class IpResolver:
         if tools_ips and (ip := tools_ips.get(mac)):
             return IpInfo(address=ip, source=IpSource.TOOLS)
 
-        if lease := self.leases.get(mac):
+        def in_network(ip: str) -> bool:
+            try:
+                return network is not None and ipaddress.ip_address(ip) in network
+            except ValueError:
+                return False
+
+        stale_lease = None
+        if (lease := self.leases.get(mac)) and not in_network(lease.ip):
+            stale_lease, lease = lease, None
+        if lease:
             detail = None
             if lease.ends and lease.ends < self.now:
                 detail = f"Lease verlopen ({lease.ends:%Y-%m-%d %H:%M} UTC); IP kan veranderd zijn"
             return IpInfo(address=lease.ip, source=IpSource.DHCP_LEASE, detail=detail)
 
-        if ip := self.mac_to_ip.get(mac):
+        if (ip := self.mac_to_ip.get(mac)) and in_network(ip):
             return IpInfo(address=ip, source=IpSource.MAC_TO_IP)
 
+        if stale_lease:
+            return IpInfo(
+                detail=f"Onbekend: oude lease {stale_lease.ip} hoort bij een ander netwerk"
+            )
         return IpInfo(
             detail="Onbekend: geen VMware Tools en geen VMware-DHCP-lease "
             "(bv. bridged of statisch IP in de gast)"
