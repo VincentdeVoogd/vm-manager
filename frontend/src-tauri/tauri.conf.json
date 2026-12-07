@@ -42,6 +42,7 @@
     "shortDescription": "Betere interface voor VMware Workstation Pro",
     "resources": {
       "../../backend/dist/vmm-backend/": "backend/",
+      "../build/": "web/",
       "../../backend/dist/vmm-ipsniffer/": "ipsniffer-setup/vmm-ipsniffer/",
       "../../backend/ipsniffer/install-ipsniffer.ps1": "ipsniffer-setup/install-ipsniffer.ps1",
       "../../backend/ipsniffer/uninstall-ipsniffer.ps1": "ipsniffer-setup/uninstall-ipsniffer.ps1"

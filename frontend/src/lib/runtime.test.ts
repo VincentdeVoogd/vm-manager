@@ -1,6 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ApiError, createApi } from './api';
-import { backendLocation, desktopRuntime } from './runtime';
+import {
+	backendLocation,
+	browserRuntime,
+	desktopRuntime,
+	loginCodeFromHash,
+	PENDING_LOGIN_KEY,
+	takePendingLoginCode,
+	TOKEN_KEY
+} from './runtime';
 import { waitForSetup } from './startup';
 import type { SetupStatus } from './types';
 
@@ -74,5 +82,66 @@ describe('waitForSetup', () => {
 		const get = vi.fn().mockRejectedValue(new ApiError(0, 'network', 'weg'));
 		await expect(waitForSetup(get, { attempts: 3, sleep })).rejects.toThrow('weg');
 		expect(get).toHaveBeenCalledTimes(3);
+	});
+});
+
+describe('openen in de browser', () => {
+	const code = 'a'.repeat(43);
+	const storage = () => {
+		const data = new Map<string, string>();
+		return {
+			getItem: (k: string) => data.get(k) ?? null,
+			setItem: (k: string, v: string) => void data.set(k, v),
+			removeItem: (k: string) => void data.delete(k)
+		};
+	};
+
+	it('herkent alleen een geldige login-code in het fragment', () => {
+		expect(loginCodeFromHash(`#login=${code}`)).toBe(code);
+		expect(loginCodeFromHash('#login=kort')).toBeNull();
+		expect(loginCodeFromHash(`#login=${code}&x=1`)).toBeNull();
+		expect(loginCodeFromHash('')).toBeNull();
+	});
+
+	it('klaargezette code is eenmalig en wordt gevalideerd', () => {
+		const store = storage();
+		store.setItem(PENDING_LOGIN_KEY, code);
+		expect(takePendingLoginCode(store)).toBe(code);
+		expect(takePendingLoginCode(store)).toBeNull();
+		store.setItem(PENDING_LOGIN_KEY, '"><script>');
+		expect(takePendingLoginCode(store)).toBeNull();
+		expect(takePendingLoginCode(null)).toBeNull();
+	});
+
+	it('wisselt de code in en bewaart het token', async () => {
+		const store = storage();
+		const fetchFn = vi.fn(
+			async () => new Response(JSON.stringify({ token: 'geheim-token' }), { status: 200 })
+		);
+		const rt = await browserRuntime({ code, storage: store, envToken: 'dev', fetchFn });
+		expect(rt).toEqual({ base: '', token: 'geheim-token', desktop: false });
+		expect(store.getItem(TOKEN_KEY)).toBe('geheim-token');
+		expect(fetchFn).toHaveBeenCalledWith(
+			'/auth/browser-login',
+			expect.objectContaining({ method: 'POST', body: JSON.stringify({ code }) })
+		);
+	});
+
+	it('verlopen code: fout met de tekst van de backend', async () => {
+		const fetchFn = vi.fn(
+			async () => new Response(JSON.stringify({ detail: 'Deze link is verlopen' }), { status: 401 })
+		);
+		await expect(browserRuntime({ code, storage: null, envToken: '', fetchFn })).rejects.toThrow(
+			'verlopen'
+		);
+	});
+
+	it('zonder code: env-token (dev), anders het bewaarde token', async () => {
+		const store = storage();
+		store.setItem(TOKEN_KEY, 'bewaard');
+		expect((await browserRuntime({ code: null, storage: store, envToken: 'dev' })).token).toBe('dev');
+		expect((await browserRuntime({ code: null, storage: store, envToken: '' })).token).toBe(
+			'bewaard'
+		);
 	});
 });

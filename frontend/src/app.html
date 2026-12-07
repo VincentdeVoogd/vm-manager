@@ -4,6 +4,22 @@
 		<meta charset="utf-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1" />
 		<meta name="text-scale" content="scale" />
+		<script>
+			// Gekozen thema meteen toepassen (geen witte flits); zie src/lib/theme.ts
+			try {
+				var t = localStorage.getItem('vmm.theme');
+				if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t;
+			} catch (e) {}
+			// Eenmalige inlogcode ("Openen in browser") meteen uit de adresbalk halen, vóór de
+			// router (die / doorstuurt naar /machines) hem kwijtspeelt; zie src/lib/runtime.ts.
+			try {
+				var m = /^#login=([A-Za-z0-9_-]{20,100})$/.exec(location.hash);
+				if (m) {
+					sessionStorage.setItem('vmm.login', m[1]);
+					history.replaceState(history.state, '', location.pathname + location.search);
+				}
+			} catch (e) {}
+		</script>
 		%sveltekit.head%
 	</head>
 	<body data-sveltekit-preload-data="hover">

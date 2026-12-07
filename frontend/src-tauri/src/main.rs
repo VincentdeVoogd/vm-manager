@@ -49,6 +49,13 @@ fn random_token() -> Result<String, String> {
     Ok(buf.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// Gebouwde frontend, zodat de backend hem ook aan een gewone browser kan geven
+/// ("Openen in browser"). Ontbreekt de map, dan werkt alleen die knop niet.
+fn web_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
+    let dir = app.path().resource_dir().ok()?.join("web");
+    dir.join("index.html").is_file().then_some(dir)
+}
+
 fn backend_exe(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     // Alleen tijdens ontwikkelen mag je een andere backend aanwijzen.
     #[cfg(debug_assertions)]
@@ -71,7 +78,7 @@ fn allowed_origins() -> &'static str {
     }
 }
 
-fn spawn_backend(exe: &PathBuf, info: &BackendInfo) -> Result<Child, String> {
+fn spawn_backend(exe: &PathBuf, info: &BackendInfo, web: Option<PathBuf>) -> Result<Child, String> {
     if !exe.is_file() {
         return Err(format!("Backend niet gevonden: {}", exe.display()));
     }
@@ -85,6 +92,9 @@ fn spawn_backend(exe: &PathBuf, info: &BackendInfo) -> Result<Child, String> {
     .env("VMM_API_TOKEN", &info.token)
     .env("VMM_CORS_ORIGINS", allowed_origins())
     .env("VMM_VMREST_AUTOSTART", "true");
+    if let Some(dir) = web {
+        cmd.env("VMM_STATIC_DIR", dir);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -138,7 +148,7 @@ fn start_backend(app: &tauri::AppHandle) -> Backend {
             port: free_port().map_err(|e| format!("Geen vrije poort: {e}"))?,
             token: random_token()?,
         };
-        let child = spawn_backend(&backend_exe(app)?, &info)?;
+        let child = spawn_backend(&backend_exe(app)?, &info, web_dir(app))?;
         #[cfg(windows)]
         if let Err(e) = job::kill_on_exit(&child) {
             // Niet fataal: de backend let zelf ook op dit proces (--parent-pid).

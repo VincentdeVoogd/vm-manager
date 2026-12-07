@@ -114,6 +114,9 @@ def main(argv: list[str] | None = None) -> None:
         # Zonder vast token zou de frontend het niet kennen; weiger liever dan te gokken.
         sys.exit("VMM_API_TOKEN ontbreekt (wordt door de desktop-app meegegeven)")
     os.environ.setdefault("VMM_VMREST_AUTOSTART", "true")
+    # Voor "openen in browser": het adres waarop deze backend ook de frontend serveert
+    # (alleen actief als de desktop-app VMM_STATIC_DIR meegeeft).
+    os.environ["VMM_PUBLIC_ORIGIN"] = f"http://{HOST}:{args.port}"
 
     setup_logging()
     if args.parent_pid:

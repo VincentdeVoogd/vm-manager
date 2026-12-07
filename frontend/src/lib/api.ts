@@ -43,7 +43,10 @@ async function toError(response: Response): Promise<ApiError> {
 	} catch {
 		// geen JSON (bv. proxy-fout): standaardtekst houden
 	}
-	if (response.status === 401) detail = 'API-token ontbreekt of klopt niet (zie VITE_API_TOKEN)';
+	if (response.status === 401)
+		detail = import.meta.env.DEV
+			? 'API-token ontbreekt of klopt niet (zie VITE_API_TOKEN)'
+			: 'Geen toegang meer (VM Manager is herstart?). Open opnieuw via "Openen in browser" in de desktop-app.';
 	if (response.status >= 500 && response.status !== 502 && detail.startsWith('Fout'))
 		detail = UNREACHABLE;
 	return new ApiError(response.status, code, detail);
@@ -127,7 +130,9 @@ export function createApi(token: Value, fetchFn: FetchFn = fetch, base: Value = 
 				method: 'PUT',
 				body: JSON.stringify({ user, password })
 			}),
-		getHost: () => request<HostInfo>('/host')
+		getHost: () => request<HostInfo>('/host'),
+		/** Desktop-app: de backend opent de standaardbrowser met een eenmalige inlogcode. */
+		openInBrowser: () => request<void>('/browser/open', { method: 'POST' })
 	};
 }
 

@@ -33,6 +33,10 @@ def _default_data_dir() -> Path:
     return Path(os.environ.get("PROGRAMDATA", r"C:\ProgramData")) / "VMware"
 
 
+def _default_app_dir() -> Path:
+    return Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "VM Manager"
+
+
 def _default_user_dir() -> Path:
     return Path(os.environ.get("APPDATA", str(Path.home()))) / "VMware"
 
@@ -48,6 +52,8 @@ class Settings(BaseSettings):
     vmware_dir: Path = Field(default_factory=_default_vmware_dir)
     vmware_data_dir: Path = Field(default_factory=_default_data_dir)  # vmnetdhcp.*, vmnetnat.conf
     vmware_user_dir: Path = Field(default_factory=_default_user_dir)  # preferences.ini
+    # Eigen bestanden per gebruiker (bv. de VNC-toetsentabel); nooit in ProgramData.
+    app_data_dir: Path = Field(default_factory=_default_app_dir)
 
     # vmrest
     vmrest_url: str = "http://127.0.0.1:8697/api"
@@ -65,6 +71,11 @@ class Settings(BaseSettings):
     api_token: SecretStr | None = None
     cors_origins: list[str] = ["http://localhost:5173", "http://127.0.0.1:5173"]
     allowed_hosts: list[str] = ["127.0.0.1", "localhost", "testserver"]
+
+    # Openen in de browser (desktop-app): map met de gebouwde frontend, en het adres van deze
+    # backend (bv. http://127.0.0.1:51234). Beide leeg = uit.
+    static_dir: Path | None = None
+    public_origin: str | None = Field(default=None, pattern=r"^http://127\.0\.0\.1:\d{4,5}$")
 
     @property
     def vmrun_path(self) -> Path:

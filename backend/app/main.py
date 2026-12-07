@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from functools import partial
 
 from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -21,10 +23,11 @@ from app.hypervisor.base import (
     SnapshotNotFound,
     VMNotFound,
 )
-from app.routers import clones, console, events, host, networks, setup, snapshots, vms
+from app.routers import browser, clones, console, events, host, networks, setup, snapshots, vms
 from app.security import require_token
 from app.services.console import TicketStore
 from app.services.status import StatusMonitor
+from app.web import spa_files
 
 log = logging.getLogger("vm_manager")
 
@@ -37,6 +40,7 @@ def build_backend(settings: Settings) -> HypervisorBackend:
 
     from app.config import save_vmrest_credentials
     from app.hypervisor.vmware.backend import VMwareBackend
+    from app.hypervisor.vmware.keymap import ensure_physical_keymap
     from app.hypervisor.vmware.netconfig import VMwareNetConfig
     from app.hypervisor.vmware.process import VmrestLauncher
     from app.hypervisor.vmware.registry import read_vmnets
@@ -62,12 +66,17 @@ def build_backend(settings: Settings) -> HypervisorBackend:
         sniffer=IpSnifferClient() if settings.ip_sniffer else None,
         launcher=launcher,
         save_credentials=save_vmrest_credentials,
+        keymap=partial(
+            ensure_physical_keymap, settings.vmware_data_dir, settings.app_data_dir / "vnckeymap"
+        ),
         vmrest_cfg=settings.vmrest_cfg_path,
     )
 
 
 def create_app(
-    settings: Settings | None = None, backend: HypervisorBackend | None = None
+    settings: Settings | None = None,
+    backend: HypervisorBackend | None = None,
+    open_url: Callable[[str], None] = browser.default_opener,
 ) -> FastAPI:
     settings = settings or Settings()
 
@@ -78,12 +87,15 @@ def create_app(
         launcher = getattr(app.state.backend, "launcher", None)
         if launcher is not None:
             await launcher.ensure()  # vmrest starten als het niet draait (desktop-app)
+        # Niet wachten: de app is meteen bruikbaar, de cache vult zich ondertussen.
+        warmup = asyncio.create_task(app.state.backend.warmup())
         if settings.api_token is None:
             # Bewust print i.p.v. logger: dit token is nodig voor de frontend in dev.
             print(f"\n  VM Manager API-token (deze sessie): {app.state.api_token}\n")  # noqa: T201
         try:
             yield
         finally:
+            warmup.cancel()
             await app.state.status_monitor.close()
             await app.state.backend.close()  # stopt ook een vmrest die wij startten
 
@@ -91,7 +103,13 @@ def create_app(
     app.state.api_token = settings.effective_api_token
     app.state.console_tickets = TicketStore()
     app.state.event_tickets = TicketStore()
+    app.state.login_codes = TicketStore(ttl_seconds=60.0)
+    app.state.open_url = open_url
     app.state.ws_allowed_origins = list(settings.cors_origins)
+    # Alleen als de backend zelf de frontend serveert, heeft "openen in browser" zin.
+    app.state.public_origin = settings.public_origin if settings.static_dir else None
+    if app.state.public_origin:
+        app.state.ws_allowed_origins.append(app.state.public_origin)
     if backend is not None:
         app.state.backend = backend
 
@@ -138,9 +156,14 @@ def create_app(
     api.include_router(clones.router)
     api.include_router(events.router)
     api.include_router(setup.router)
+    api.include_router(browser.router)
     app.include_router(api)
     app.include_router(console.ws_router)  # eigen controle: ticket + Origin
     app.include_router(events.ws_router)  # idem
+    app.include_router(browser.public_router)  # eenmalige code -> token
+    if settings.static_dir:
+        # Als laatste: alles wat geen API is, is een pagina of bestand van de frontend.
+        app.mount("/", spa_files(settings.static_dir), name="web")
     return app
 
 
