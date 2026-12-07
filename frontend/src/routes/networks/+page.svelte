@@ -23,9 +23,10 @@
 
 	function readOnlyActive(): boolean {
 		try {
-			return localStorage.getItem('vmm.networks.onlyActive') === 'true';
+			// Standaard aan; alleen uit als je het zelf uitzette.
+			return localStorage.getItem('vmm.networks.onlyActive') !== 'false';
 		} catch {
-			return false;
+			return true;
 		}
 	}
 	$effect(() => localStorage.setItem('vmm.networks.onlyActive', String(onlyActive)));

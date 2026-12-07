@@ -30,6 +30,9 @@
 	let busy = $state<string | null>(null);
 	let cloning = $state(false);
 	let deleting = $state(false);
+	// Alleen verbonden adapters; de rest achter een knop (geldt per bezoek).
+	let showAllAdapters = $state(false);
+	const hiddenAdapters = $derived(vm?.adapters.filter((a) => !a.connected_at_power_on).length ?? 0);
 	let loadSeq = 0;
 
 	const id = $derived(page.params.id ?? '');
@@ -254,7 +257,7 @@
 							{vm.encrypted ? 'Adapters zijn niet leesbaar (versleuteld).' : 'Geen netwerkadapters.'}
 						</p>
 					{/if}
-					{#each vm.adapters as a (a.index)}
+					{#each vm.adapters.filter((a) => showAllAdapters || a.connected_at_power_on) as a (a.index)}
 						{@const style = NETWORK_STYLE[a.network_type]}
 						{@const net = networks.find((n) => n.id === a.network_id)}
 						{@const others = sameNetworkVms(networks, a.network_id, vm.id)}
@@ -299,6 +302,18 @@
 							{/if}
 						</div>
 					{/each}
+					{#if hiddenAdapters > 0}
+						<button
+							class="link-btn"
+							type="button"
+							aria-expanded={showAllAdapters}
+							onclick={() => (showAllAdapters = !showAllAdapters)}
+						>
+							{showAllAdapters
+								? 'Niet-verbonden adapters verbergen'
+								: `+ ${hiddenAdapters} niet-verbonden adapter${hiddenAdapters === 1 ? '' : 's'} tonen`}
+						</button>
+					{/if}
 				</section>
 				<Snapshots vm={vm} busy={busy !== null} onChanged={() => load(vm!.id)} />
 			</div>
@@ -475,6 +490,19 @@
 	.source {
 		font-size: 12px;
 		color: var(--muted);
+	}
+	.link-btn {
+		align-self: flex-start;
+		padding: 0;
+		border: 0;
+		background: none;
+		color: var(--accent);
+		font: inherit;
+		font-size: 12px;
+		cursor: pointer;
+	}
+	.link-btn:hover {
+		text-decoration: underline;
 	}
 	.muted {
 		color: var(--muted);

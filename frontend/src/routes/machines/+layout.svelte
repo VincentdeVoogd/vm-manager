@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { api } from '#lib/api.ts';
-	import { groupVms, POWER_COLOR, POWER_LABEL } from '#lib/format.ts';
+	import { formatGb, groupVms, POWER_COLOR, POWER_LABEL, vmResourceUsage } from '#lib/format.ts';
 	import { liveStatus } from '#lib/live.svelte.ts';
 	import { vmStore } from '#lib/state.svelte.ts';
 	import { layout } from '#lib/ui.svelte.ts';
@@ -22,8 +22,16 @@
 		offline: 'Live status: verbinding weg, opnieuw proberen…'
 	} as const;
 
+	// Klein RAM-overzicht linksonder als je met een VM bezig bent (overzicht staat al op /machines).
+	const memory = $derived(host?.memory ?? null);
+	const vmMemoryMb = $derived(vmResourceUsage(vmStore.vms).memoryMb);
+	const pct = (mb: number) => (memory?.total_mb ? Math.min(100, (mb / memory.total_mb) * 100) : 0);
+
 	onMount(() => {
-		api.getHost().then((h) => (host = h)).catch(() => (host = null));
+		const refresh = () => api.getHost().then((h) => (host = h), () => (host = null));
+		refresh();
+		const timer = setInterval(refresh, 10_000);
+		return () => clearInterval(timer);
 	});
 </script>
 
@@ -86,6 +94,29 @@
 				</section>
 			{/each}
 		</div>
+
+		{#if currentId && memory}
+			<div class="ram" title="Blauw gearceerd: toegewezen aan actieve VM's">
+				<div class="ram-text">
+					<span>RAM</span>
+					<span class="mono"
+						>{formatGb(memory.total_mb - memory.available_mb)} / {formatGb(memory.total_mb)}</span
+					>
+				</div>
+				<div
+					class="ram-bar"
+					role="meter"
+					aria-label="Geheugen van deze pc in gebruik"
+					aria-valuemin="0"
+					aria-valuemax={memory.total_mb}
+					aria-valuenow={memory.total_mb - memory.available_mb}
+				>
+					<span class="used" style:width="{pct(memory.total_mb - memory.available_mb)}%"></span>
+					<span class="vms" style:width="{pct(vmMemoryMb)}%"></span>
+				</div>
+				<div class="ram-sub">VM's: {formatGb(vmMemoryMb)} · vrij {formatGb(memory.available_mb)}</div>
+			</div>
+		{/if}
 
 		<div class="host">
 			<div class="host-title">Host</div>
@@ -181,6 +212,7 @@
 	aside.collapsed .tpl,
 	aside.collapsed .lock,
 	aside.collapsed .host,
+	aside.collapsed .ram,
 	aside.collapsed .hint {
 		display: none;
 	}
@@ -265,6 +297,44 @@
 		color: var(--muted);
 		padding: 0 8px;
 		margin: 0;
+	}
+	.ram {
+		margin-top: auto;
+		padding: 0 6px;
+		font-size: 11px;
+		color: var(--muted);
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+	}
+	.ram-text {
+		display: flex;
+		justify-content: space-between;
+		font-weight: 600;
+		color: var(--text-2);
+	}
+	.ram-bar {
+		position: relative;
+		height: 6px;
+		border-radius: 999px;
+		background: var(--surface-2);
+		border: 1px solid var(--border);
+		overflow: hidden;
+	}
+	.ram-bar span {
+		position: absolute;
+		inset: 0 auto 0 0;
+	}
+	.ram-bar .used {
+		background: var(--muted);
+		opacity: 0.45;
+	}
+	.ram-bar .vms {
+		background: repeating-linear-gradient(
+			-45deg,
+			var(--accent) 0 3px,
+			color-mix(in srgb, var(--accent) 55%, transparent) 3px 6px
+		);
 	}
 	.host {
 		padding: 12px;
