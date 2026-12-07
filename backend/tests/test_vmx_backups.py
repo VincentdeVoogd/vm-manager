@@ -88,3 +88,37 @@ def test_prune_problem_is_not_fatal(tmp_path: Path) -> None:
     with patch.object(Path, "unlink", side_effect=PermissionError("in gebruik")):
         write_vmx_keys(vmx, {"memsize": "2048"}, now=START.replace(hour=20))
     assert 'memsize = "2048"' in vmx.read_text(encoding="utf-8")  # wijziging gelukt
+
+
+def test_replace_retries_while_file_is_briefly_locked(tmp_path, monkeypatch) -> None:
+    # Windows: een virusscanner houdt het bestand heel even vast -> eerst PermissionError.
+    import os
+
+    from app.hypervisor.vmware import vmx as vmx_module
+
+    src, dst = tmp_path / "nieuw.tmp", tmp_path / "vm.vmx"
+    src.write_text("nieuw", "utf-8")
+    dst.write_text("oud", "utf-8")
+    real_replace, failures = os.replace, [PermissionError("bezet"), PermissionError("bezet")]
+
+    def flaky(a, b):
+        if failures:
+            raise failures.pop()
+        real_replace(a, b)
+
+    monkeypatch.setattr(vmx_module.os, "replace", flaky)
+    vmx_module.replace_with_retry(src, dst, delay=0)
+    assert dst.read_text("utf-8") == "nieuw"
+
+
+def test_replace_gives_up_after_attempts(tmp_path, monkeypatch) -> None:
+    import pytest
+
+    from app.hypervisor.vmware import vmx as vmx_module
+
+    def always(a, b):
+        raise PermissionError("bezet")
+
+    monkeypatch.setattr(vmx_module.os, "replace", always)
+    with pytest.raises(PermissionError):
+        vmx_module.replace_with_retry(tmp_path / "a", tmp_path / "b.vmx", attempts=3, delay=0)

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from pathlib import Path
 
 import httpx
 import pytest
@@ -15,6 +16,7 @@ from app.hypervisor.base import (
     VMNotFound,
 )
 from app.hypervisor.vmware.backend import VMwareBackend
+from app.hypervisor.vmware.keymap import KeymapError
 from app.hypervisor.vmware.netconfig import VMwareNetConfig
 from app.hypervisor.vmware.vmrest import VmrestClient
 from app.models import IpSource, NetworkType, PowerAction, PowerState
@@ -440,3 +442,90 @@ async def test_without_sniffer_service(fixtures, mock_vmrest) -> None:
         assert host.ip_sniffer.state == IpSnifferState.NOT_INSTALLED
     finally:
         await b.close()
+
+
+# ---------- toetsentabel vlak voor het starten ----------
+
+
+@pytest.fixture
+async def backend_keymap(fixtures: Path, tmp_path: Path):
+    keymap = tmp_path / "vnckeymap" / "vmm-physical"
+    keymap.parent.mkdir()
+    keymap.write_text("0x0061 = 0x01e\n", encoding="utf-8")
+    calls: list[int] = []
+
+    def make() -> Path:
+        calls.append(1)
+        if getattr(make, "fail", False):
+            raise KeymapError("us-tabel ontbreekt")
+        return keymap
+
+    b = VMwareBackend(
+        VmrestClient(BASE, ("u", "p")), VMwareNetConfig(fixtures, fixtures), keymap=make
+    )
+    yield b, keymap, make
+    await b.close()
+
+
+def _enable_vnc(vmx: Path, extra: str = "") -> None:
+    with vmx.open("a", encoding="utf-8") as f:
+        f.write('RemoteDisplay.vnc.enabled = "TRUE"\nRemoteDisplay.vnc.port = "5950"\n' + extra)
+
+
+async def test_start_sets_keymap_when_missing(backend_keymap, mock_vmrest, vm_dir) -> None:
+    backend, keymap, _ = backend_keymap
+    vmx = vm_dir / "kali.vmx"
+    _enable_vnc(vmx)
+    _set_power(mock_vmrest, KALI, "poweredOff")
+    put = mock_vmrest.put(f"/vms/{KALI}/power").respond(json={"power_state": "poweredOn"})
+
+    await backend.power(KALI, PowerAction.START)
+
+    assert put.called
+    assert f'RemoteDisplay.vnc.keyMapFile = "{keymap}"' in vmx.read_text(encoding="utf-8")
+    assert len(list(vm_dir.glob("kali.vmx.vmm-backup-*"))) == 1
+
+
+async def test_start_leaves_vmx_alone_when_not_needed(backend_keymap, mock_vmrest, vm_dir) -> None:
+    backend, keymap, _ = backend_keymap
+    # Router: console uit. Kali: tabel staat er al.
+    _enable_vnc(vm_dir / "kali.vmx", f'RemoteDisplay.vnc.keyMapFile = "{keymap}"\n')
+    for vm_id in (ROUTER, KALI):
+        _set_power(mock_vmrest, vm_id, "poweredOff")
+        mock_vmrest.put(f"/vms/{vm_id}/power").respond(json={"power_state": "poweredOn"})
+    before = {p.name: p.read_bytes() for p in vm_dir.glob("*.vmx")}
+
+    await backend.power(ROUTER, PowerAction.START)
+    await backend.power(KALI, PowerAction.START)
+
+    assert {p.name: p.read_bytes() for p in vm_dir.glob("*.vmx")} == before
+    assert not list(vm_dir.glob("*.vmm-backup-*"))
+
+
+async def test_resume_from_suspend_does_not_touch_vmx(backend_keymap, mock_vmrest, vm_dir) -> None:
+    # Bij hervatten schrijft VMware de .vmx zelf opnieuw weg: dan niets wijzigen.
+    backend, _, _ = backend_keymap
+    vmx = vm_dir / "kali.vmx"
+    _enable_vnc(vmx)
+    before = vmx.read_bytes()
+    _set_power(mock_vmrest, KALI, "suspended")
+    mock_vmrest.put(f"/vms/{KALI}/power").respond(json={"power_state": "poweredOn"})
+
+    await backend.power(KALI, PowerAction.START)
+
+    assert vmx.read_bytes() == before
+
+
+async def test_start_continues_when_keymap_unavailable(backend_keymap, mock_vmrest, vm_dir) -> None:
+    backend, _, make = backend_keymap
+    make.fail = True
+    vmx = vm_dir / "kali.vmx"
+    _enable_vnc(vmx)
+    before = vmx.read_bytes()
+    _set_power(mock_vmrest, KALI, "poweredOff")
+    put = mock_vmrest.put(f"/vms/{KALI}/power").respond(json={"power_state": "poweredOn"})
+
+    await backend.power(KALI, PowerAction.START)
+
+    assert put.called
+    assert vmx.read_bytes() == before

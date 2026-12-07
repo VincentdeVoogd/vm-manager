@@ -14,6 +14,7 @@ import os
 import re
 import shutil
 import tempfile
+import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -230,6 +231,25 @@ def prune_backups(path: Path, keep: int = BACKUPS_TO_KEEP) -> list[Path]:
     return removed
 
 
+def replace_with_retry(
+    src: str | Path, dst: Path, *, attempts: int = 6, delay: float = 0.05
+) -> None:
+    """os.replace, maar opnieuw proberen bij "Access denied".
+
+    Op Windows mag je een bestand niet vervangen terwijl een ander proces het heel even open
+    heeft (virusscanner, zoekindex, VMware dat de .vmx leest). Dat duurt meestal enkele
+    milliseconden; daarom een paar keer kort wachten i.p.v. meteen te falen.
+    """
+    for attempt in range(attempts):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt == attempts - 1:
+                raise
+            time.sleep(delay * (attempt + 1))
+
+
 def write_vmx_keys(
     path: Path, updates: dict[str, str | None], *, now: datetime | None = None
 ) -> Path:
@@ -255,7 +275,7 @@ def write_vmx_keys(
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(new_text.encode("utf-8"))
-        os.replace(tmp, path)
+        replace_with_retry(tmp, path)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise

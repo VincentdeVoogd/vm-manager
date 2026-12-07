@@ -536,8 +536,12 @@ class VMwareBackend(HypervisorBackend):
         async with self._lock_for(vm_id):
             vm = await self._find_vm(vm_id)
             vmx_path = self._safe_vmx_path(vm)
-            encrypted = is_encrypted(await asyncio.to_thread(self._read_vmx, vm))
-            check_transition(await self._power(vm, _RunningVMs(self.vmrun)), action)
+            vmx = await asyncio.to_thread(self._read_vmx, vm)
+            encrypted = is_encrypted(vmx)
+            state = await self._power(vm, _RunningVMs(self.vmrun))
+            check_transition(state, action)
+            if action == PowerAction.START and state == PowerState.OFF and not encrypted:
+                await self._keymap_before_start(vmx_path, vmx)
 
             # vmrest kan geen GUI openen en weigert versleutelde VM's: dan vmrun.
             use_vmrun = encrypted or (gui and action == PowerAction.START)
@@ -551,6 +555,22 @@ class VMwareBackend(HypervisorBackend):
             except HypervisorError as exc:
                 raise ActionFailed(_explain_failure(action, exc, encrypted=encrypted)) from exc
             return await self._summary(vm, _RunningVMs(self.vmrun))
+
+    async def _keymap_before_start(self, path: Path, vmx: dict[str, str]) -> None:
+        """Vlak voor het starten (de VM staat dan nog uit) de eigen toetsentabel in de .vmx
+        zetten, als de console aan staat maar de tabel nog ontbreekt (bv. console aangezet
+        vóór die tabel bestond). Lukt het niet, dan start de VM gewoon: zonder tabel werkt
+        alleen de <>-toets niet."""
+        cfg = vnc_config(vmx)
+        if not cfg.enabled:
+            return
+        keymap = await self._ensure_keymap()
+        if keymap is None or cfg.keymap_file == str(keymap):
+            return
+        try:
+            await self._write(path, {"RemoteDisplay.vnc.keyMapFile": str(keymap)})
+        except ActionFailed as exc:
+            log.warning("Toetsentabel niet ingesteld vóór starten: %s", exc)
 
     async def _power_via_vmrun(self, vmx: Path, action: PowerAction, *, gui: bool) -> None:
         if self.vmrun is None:
