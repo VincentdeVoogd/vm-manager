@@ -23,10 +23,22 @@ from app.hypervisor.base import (
     SnapshotNotFound,
     VMNotFound,
 )
-from app.routers import browser, clones, console, events, host, networks, setup, snapshots, vms
+from app.routers import (
+    browser,
+    clones,
+    console,
+    events,
+    host,
+    networks,
+    setup,
+    snapshots,
+    topology,
+    vms,
+)
 from app.security import require_token
 from app.services.console import TicketStore
 from app.services.status import StatusMonitor
+from app.services.topology_links import TopologyLinkStore
 from app.web import spa_files
 
 log = logging.getLogger("vm_manager")
@@ -104,6 +116,7 @@ def create_app(
     app.state.console_tickets = TicketStore()
     app.state.event_tickets = TicketStore()
     app.state.login_codes = TicketStore(ttl_seconds=60.0)
+    app.state.topology_links = TopologyLinkStore(settings.app_data_dir / "topology-links.json")
     app.state.open_url = open_url
     app.state.ws_allowed_origins = list(settings.cors_origins)
     # Alleen als de backend zelf de frontend serveert, heeft "openen in browser" zin.
@@ -157,6 +170,7 @@ def create_app(
     api.include_router(events.router)
     api.include_router(setup.router)
     api.include_router(browser.router)
+    api.include_router(topology.router)
     app.include_router(api)
     app.include_router(console.ws_router)  # eigen controle: ticket + Origin
     app.include_router(events.ws_router)  # idem

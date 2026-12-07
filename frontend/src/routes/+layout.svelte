@@ -45,7 +45,8 @@
 
 	const nav = [
 		{ href: resolve('/machines'), label: 'Machines', match: '/machines' },
-		{ href: resolve('/networks'), label: 'Netwerken', match: '/networks' }
+		{ href: resolve('/networks'), label: 'Netwerken', match: '/networks' },
+		{ href: resolve('/topology'), label: 'Topologie', match: '/topology' }
 	];
 
 	function startApp() {

@@ -14,7 +14,8 @@ import type {
 	SnapshotList,
 	VMDetail,
 	VMSettings,
-	VMSummary
+	VMSummary,
+	TopologyLink
 } from './types';
 
 export class ApiError extends Error {
@@ -133,6 +134,11 @@ export function createApi(token: Value, fetchFn: FetchFn = fetch, base: Value = 
 			}),
 		eventsSession: () => request<EventsSession>('/events/session', { method: 'POST' }),
 		listNetworks: () => request<Network[]>('/networks'),
+		listTopologyLinks: () => request<TopologyLink[]>('/topology/links'),
+		addTopologyLink: (link: Omit<TopologyLink, 'id'>) =>
+			request<TopologyLink>('/topology/links', { method: 'POST', body: JSON.stringify(link) }),
+		deleteTopologyLink: (id: string) =>
+			request<void>(`/topology/links/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 		getSetup: () => request<SetupStatus>('/setup'),
 		/** Gegevens van 'vmrest -C'; de backend test ze en bewaart ze in Windows Credential Manager. */
 		setVmrest: (user: string, password: string) =>

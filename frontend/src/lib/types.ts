@@ -200,3 +200,11 @@ export interface VMSettings {
 	/** Alleen lezen: heeft de VM een cd-station. */
 	cd_available: boolean;
 }
+
+/** Zelf getekende verbinding in de topologie (bv. een Tailscale-tunnel). */
+export interface TopologyLink {
+	id: string;
+	a: string;
+	b: string;
+	label: string;
+}
