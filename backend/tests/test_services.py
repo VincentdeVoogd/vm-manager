@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ipaddress
+import socket
 from datetime import UTC, datetime
 
 from app.models import (
@@ -125,3 +126,33 @@ def test_tools_running_but_no_ipv4() -> None:
     # Een geldige lease in het juiste netwerk wint nog steeds.
     r = IpResolver({MAC: _lease(datetime(2026, 12, 7, 11, tzinfo=UTC))}, now=NOW)
     assert r.resolve(MAC, {MAC: None}, NET).source == IpSource.DHCP_LEASE
+
+
+def test_host_adapters_filter_vpn_and_link_local() -> None:
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    import psutil
+
+    from app.services import host
+
+    def addr(family, address):
+        return SimpleNamespace(family=family, address=address)
+
+    addrs = {
+        "Wi-Fi": [addr(socket.AF_INET, "10.0.0.5"), addr(psutil.AF_LINK, "AA-BB-CC-DD-EE-FF")],
+        "Tailscale": [addr(socket.AF_INET, "169.254.83.107"), addr(psutil.AF_LINK, "11-22")],
+        "Leeg": [addr(socket.AF_INET, "169.254.1.1")],  # niets bruikbaars → weggelaten
+        "VMware Network Adapter VMnet3": [addr(socket.AF_INET, "192.168.92.1")],
+    }
+    stats = {name: SimpleNamespace(isup=True) for name in addrs}
+    with (
+        patch.object(psutil, "net_if_addrs", return_value=addrs),
+        patch.object(psutil, "net_if_stats", return_value=stats),
+    ):
+        result = {a.name: a for a in host.host_adapters()}
+    assert result["Wi-Fi"].ipv4 == ["10.0.0.5"] and not result["Wi-Fi"].is_virtual
+    assert result["Wi-Fi"].mac == "aa:bb:cc:dd:ee:ff"
+    assert result["Tailscale"].is_virtual and result["Tailscale"].ipv4 == []
+    assert result["VMware Network Adapter VMnet3"].is_virtual
+    assert "Leeg" not in result

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import logging
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -134,12 +135,20 @@ class VMwareBackend(HypervisorBackend):
     name = "vmware"
 
     def __init__(
-        self, vmrest: VmrestClient, netconfig: VMwareNetConfig, vmrun: Vmrun | None = None
+        self,
+        vmrest: VmrestClient,
+        netconfig: VMwareNetConfig,
+        vmrun: Vmrun | None = None,
+        vmnet_cache_seconds: float = 30.0,
     ) -> None:
         self.vmrest = vmrest
         self.netconfig = netconfig
         self.vmrun = vmrun
         self._action_locks: dict[str, asyncio.Lock] = {}
+        # vmrest GET /vmnet duurt ~2,3 s (gemeten met vmrest 1.3.1) en verandert zelden.
+        self._vmnet_cache_seconds = vmnet_cache_seconds
+        self._vmnet_cache: tuple[float, list[VmrestVmnet]] | None = None
+        self._vmnet_lock = asyncio.Lock()
 
     async def close(self) -> None:
         await self.vmrest.close()
@@ -211,11 +220,21 @@ class VMwareBackend(HypervisorBackend):
                 return vm
         raise VMNotFound(vm_id)
 
+    async def _cached_vmnets(self) -> list[VmrestVmnet]:
+        # Lock: bij gelijktijdige requests maar één trage /vmnet-call.
+        async with self._vmnet_lock:
+            now = time.monotonic()
+            if self._vmnet_cache and now - self._vmnet_cache[0] < self._vmnet_cache_seconds:
+                return self._vmnet_cache[1]
+            vmnets = await self.vmrest.list_vmnets()  # fouten niet cachen
+            self._vmnet_cache = (time.monotonic(), vmnets)
+            return vmnets
+
     async def _net_context(self) -> _NetContext:
         nat = self.netconfig.nat()
         dhcp_subnets = self.netconfig.dhcp_subnets()
         try:
-            vmnets = await self.vmrest.list_vmnets()
+            vmnets = await self._cached_vmnets()
         except HypervisorUnavailable:
             raise
         except HypervisorError:

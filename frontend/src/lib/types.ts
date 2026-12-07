@@ -1,0 +1,78 @@
+// Spiegel van de Pydantic-modellen in backend/app/models.py.
+
+export type PowerState = 'on' | 'off' | 'suspended' | 'paused' | 'unknown';
+export type PowerAction = 'start' | 'shutdown' | 'poweroff' | 'suspend' | 'pause' | 'resume';
+export type NetworkType = 'bridged' | 'nat' | 'hostonly' | 'custom' | 'lansegment';
+export type IpSource = 'tools' | 'dhcp_lease' | 'mactoip' | 'unknown';
+
+export interface IpInfo {
+	address: string | null;
+	source: IpSource;
+	detail: string | null;
+}
+
+export interface Adapter {
+	index: number;
+	network_id: string;
+	network_name: string;
+	network_type: NetworkType;
+	mac: string | null;
+	connected_at_power_on: boolean;
+	device: string | null;
+	ip: IpInfo;
+}
+
+export interface VMSummary {
+	id: string;
+	name: string;
+	power_state: PowerState;
+	guest_os: string | null;
+	cpus: number | null;
+	memory_mb: number | null;
+	encrypted: boolean;
+}
+
+export interface VMDetail extends VMSummary {
+	path: string;
+	tools_running: boolean | null;
+	adapters: Adapter[];
+}
+
+export interface NetworkMember {
+	vm_id: string;
+	vm_name: string;
+	power_state: PowerState;
+	adapter_index: number;
+	mac: string | null;
+	connected: boolean;
+	ip: IpInfo;
+}
+
+export interface Network {
+	id: string;
+	name: string;
+	type: NetworkType;
+	subnet: string | null;
+	netmask: string | null;
+	gateway: string | null;
+	dhcp: boolean;
+	internet: boolean;
+	warning: string | null;
+	vms: NetworkMember[];
+}
+
+export interface HostAdapter {
+	name: string;
+	ipv4: string[];
+	mac: string | null;
+	is_up: boolean;
+	is_virtual: boolean;
+}
+
+export interface HostInfo {
+	hostname: string;
+	os: string;
+	hypervisor: string;
+	hypervisor_reachable: boolean;
+	adapters: HostAdapter[];
+}

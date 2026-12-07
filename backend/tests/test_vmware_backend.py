@@ -319,3 +319,26 @@ async def test_one_action_at_a_time(backend, mock_vmrest) -> None:
         await backend.power(KALI, PowerAction.PAUSE)
     release.set()
     await first
+
+
+def _vmnet_calls(mock) -> int:
+    return sum(1 for c in mock.calls if c.request.url.path.endswith("/api/vmnet"))
+
+
+async def test_vmnet_list_is_cached(backend, mock_vmrest) -> None:
+    await backend.get_vm(ROUTER)
+    await backend.get_vm(KALI)
+    await backend.list_networks()
+    assert _vmnet_calls(mock_vmrest) == 1  # trage call (~2,3 s) maar één keer binnen de cachetijd
+
+
+async def test_vmnet_cache_expires(fixtures, mock_vmrest) -> None:
+    b = VMwareBackend(
+        VmrestClient(BASE, ("u", "p")), VMwareNetConfig(fixtures, fixtures), vmnet_cache_seconds=0
+    )
+    try:
+        await b.get_vm(ROUTER)
+        await b.get_vm(ROUTER)
+        assert _vmnet_calls(mock_vmrest) == 2
+    finally:
+        await b.close()

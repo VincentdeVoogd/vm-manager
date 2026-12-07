@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import platform
 import socket
 
@@ -9,7 +10,22 @@ import psutil
 
 from app.models import HostAdapter
 
-_VIRTUAL_HINTS = ("vmware", "vmnet", "loopback", "vethernet", "virtualbox", "hyper-v")
+# Namen van adapters die niet je fysieke verbinding naar buiten zijn: hypervisors en VPN's.
+_VIRTUAL_HINTS = (
+    "vmware",
+    "vmnet",
+    "loopback",
+    "vethernet",
+    "virtualbox",
+    "hyper-v",
+    "tailscale",
+    "wireguard",
+    "zerotier",
+    "openvpn",
+    "tap-windows",
+    "wintun",
+    "bluetooth",
+)
 
 
 def _is_virtual(name: str) -> bool:
@@ -17,12 +33,23 @@ def _is_virtual(name: str) -> bool:
     return any(hint in lowered for hint in _VIRTUAL_HINTS)
 
 
+def _usable_ipv4(address: str) -> bool:
+    """Geen link-local (169.254.x.x, 'geen DHCP gekregen') of loopback."""
+    try:
+        ip = ipaddress.IPv4Address(address)
+    except ValueError:
+        return False
+    return not (ip.is_link_local or ip.is_loopback)
+
+
 def host_adapters() -> list[HostAdapter]:
     addrs = psutil.net_if_addrs()
     stats = psutil.net_if_stats()
     result: list[HostAdapter] = []
     for name, entries in addrs.items():
-        ipv4 = [e.address for e in entries if e.family == socket.AF_INET]
+        ipv4 = [
+            e.address for e in entries if e.family == socket.AF_INET and _usable_ipv4(e.address)
+        ]
         mac = next((e.address for e in entries if e.family == psutil.AF_LINK), None)
         if not ipv4 and not mac:
             continue

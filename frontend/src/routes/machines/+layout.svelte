@@ -1,0 +1,206 @@
+<script lang="ts">
+	import { onMount } from 'svelte';
+	import { api } from '#lib/api.ts';
+	import { groupVms, POWER_COLOR, POWER_LABEL } from '#lib/format.ts';
+	import { search, vmStore } from '#lib/state.svelte.ts';
+	import type { HostInfo } from '#lib/types.ts';
+	import { resolve } from '$app/paths';
+	import { page } from '$app/state';
+	import type { LayoutProps } from './$types';
+
+	let { children }: LayoutProps = $props();
+	let host = $state<HostInfo | null>(null);
+
+	const groups = $derived(groupVms(vmStore.vms, search.query));
+	const currentId = $derived(page.params.id);
+
+	onMount(() => {
+		vmStore.refresh();
+		api.getHost().then((h) => (host = h)).catch(() => (host = null));
+	});
+</script>
+
+<div class="layout">
+	<aside aria-label="Virtuele machines">
+		<div class="list">
+			{#if !vmStore.loaded}
+				<p class="hint">VM's laden…</p>
+			{:else if vmStore.error}
+				<div class="alert error" role="alert">{vmStore.error}</div>
+				<button class="btn small" onclick={() => vmStore.refresh()}>Opnieuw proberen</button>
+			{:else if groups.length === 0}
+				<p class="hint">
+					{search.query ? `Geen VM gevonden voor “${search.query}”.` : 'Geen VM’s gevonden.'}
+				</p>
+			{/if}
+
+			{#each groups as group (group.title)}
+				<section>
+					<h2 class="group-title">{group.title} <span>({group.vms.length})</span></h2>
+					<ul>
+						{#each group.vms as vm (vm.id)}
+							<li>
+								<a
+									href={resolve('/machines/[id]', { id: vm.id })}
+									aria-current={vm.id === currentId ? 'page' : undefined}
+								>
+									<span class="dot" style:background={POWER_COLOR[vm.power_state].dot}></span>
+									<span class="name">{vm.name}</span>
+									{#if vm.encrypted}
+										<svg class="lock" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" role="img" aria-label="versleuteld"
+											><rect x="5" y="11" width="14" height="10" rx="2"></rect><path d="M8 11V7a4 4 0 0 1 8 0v4"></path></svg
+										>
+									{/if}
+									<span class="state" style:color={POWER_COLOR[vm.power_state].text}
+										>{POWER_LABEL[vm.power_state]}</span
+									>
+								</a>
+							</li>
+						{/each}
+					</ul>
+				</section>
+			{/each}
+		</div>
+
+		<div class="host">
+			<div class="host-title">Host</div>
+			{#if host}
+				<div>{host.hostname} · {host.os}</div>
+				<div class="vmrest">
+					<span class="dot" style:background={host.hypervisor_reachable ? '#16a34a' : '#b91c1c'}></span>
+					{host.hypervisor === 'fake'
+						? 'Nep-backend (HYPERVISOR=fake)'
+						: host.hypervisor_reachable
+							? 'vmrest verbonden'
+							: 'vmrest niet bereikbaar'}
+				</div>
+			{:else}
+				<div>Geen host-info</div>
+			{/if}
+		</div>
+	</aside>
+
+	<main>
+		{@render children()}
+	</main>
+</div>
+
+<style>
+	.layout {
+		display: flex;
+		flex-grow: 1;
+		min-height: 0;
+	}
+	aside {
+		width: 272px;
+		flex-shrink: 0;
+		background: var(--surface);
+		border-right: 1px solid var(--border);
+		padding: 16px 12px;
+		display: flex;
+		flex-direction: column;
+		gap: 18px;
+		position: sticky;
+		top: 56px;
+		height: calc(100vh - 56px);
+	}
+	.list {
+		display: flex;
+		flex-direction: column;
+		gap: 18px;
+		overflow-y: auto;
+		flex-grow: 1;
+	}
+	.group-title {
+		font-size: 11px;
+		font-weight: 600;
+		letter-spacing: 0.06em;
+		text-transform: uppercase;
+		color: var(--subtle);
+		padding: 0 8px 6px;
+	}
+	.group-title span {
+		font-weight: 500;
+	}
+	ul {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+	}
+	li a {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		padding: 9px 8px;
+		border-radius: var(--radius);
+		color: var(--text);
+		text-decoration: none;
+	}
+	li a:hover {
+		background: var(--surface-2);
+	}
+	li a[aria-current='page'] {
+		background: var(--accent-soft);
+		font-weight: 600;
+	}
+	.name {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.lock {
+		color: var(--muted);
+		flex-shrink: 0;
+	}
+	.state {
+		margin-left: auto;
+		font-size: 12px;
+		font-weight: 500;
+		flex-shrink: 0;
+	}
+	.hint {
+		color: var(--muted);
+		padding: 0 8px;
+		margin: 0;
+	}
+	.host {
+		padding: 12px;
+		border-radius: 10px;
+		background: var(--surface-2);
+		border: 1px solid var(--border);
+		font-size: 12px;
+		color: var(--muted);
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+	}
+	.host-title {
+		font-weight: 600;
+		color: var(--text);
+	}
+	.vmrest {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+	}
+	main {
+		flex-grow: 1;
+		min-width: 0;
+		padding: 20px;
+	}
+	@media (max-width: 760px) {
+		.layout {
+			flex-direction: column;
+		}
+		aside {
+			width: auto;
+			height: auto;
+			position: static;
+			border-right: 0;
+			border-bottom: 1px solid var(--border);
+		}
+	}
+</style>
