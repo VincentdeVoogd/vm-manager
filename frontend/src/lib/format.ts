@@ -23,11 +23,11 @@ export const POWER_LABEL: Record<PowerState, string> = {
 
 /** Kleuren uit het ontwerp; tekstkleuren halen ≥ 4.5:1 op wit. */
 export const POWER_COLOR: Record<PowerState, { dot: string; text: string }> = {
-	on: { dot: '#16a34a', text: '#15803d' },
-	paused: { dot: '#d97706', text: '#b45309' },
-	suspended: { dot: '#2563eb', text: '#1d4ed8' },
-	off: { dot: '#9ca3af', text: '#6b7280' },
-	unknown: { dot: '#9ca3af', text: '#6b7280' }
+	on: { dot: '#16a34a', text: 'var(--st-on)' },
+	paused: { dot: '#d97706', text: 'var(--st-paused)' },
+	suspended: { dot: '#2563eb', text: 'var(--st-suspended)' },
+	off: { dot: '#9ca3af', text: 'var(--st-off)' },
+	unknown: { dot: '#9ca3af', text: 'var(--st-off)' }
 };
 
 export interface ActionButton {
@@ -104,6 +104,26 @@ export function formatMemory(mb: number | null): string {
 	return `${Number.isInteger(gb) ? gb : gb.toFixed(1).replace('.', ',')} GB RAM`;
 }
 
+/** "12,5 GB" (één decimaal, behalve bij hele getallen). */
+export function formatGb(mb: number): string {
+	const gb = mb / 1024;
+	return `${Number.isInteger(gb) ? gb : gb.toFixed(1).replace('.', ',')} GB`;
+}
+
+/** Wat de draaiende VM's samen toegewezen krijgen. Gesuspend telt niet: dat staat op schijf. */
+export function vmResourceUsage(vms: VMSummary[]): {
+	count: number;
+	cpus: number;
+	memoryMb: number;
+} {
+	const active = vms.filter((v) => v.power_state === 'on' || v.power_state === 'paused');
+	return {
+		count: active.length,
+		cpus: active.reduce((sum, v) => sum + (v.cpus ?? 0), 0),
+		memoryMb: active.reduce((sum, v) => sum + (v.memory_mb ?? 0), 0)
+	};
+}
+
 export function vmSubtitle(vm: VMSummary): string {
 	const cpu = vm.cpus != null ? `${vm.cpus} vCPU` : '? vCPU';
 	return `${guestOsLabel(vm.guest_os)} · ${cpu} · ${formatMemory(vm.memory_mb)}`;
@@ -135,36 +155,36 @@ export const NETWORK_STYLE: Record<
 > = {
 	custom: {
 		color: '#7c3aed',
-		badgeBg: '#ede9fe',
-		badgeFg: '#5b21b6',
+		badgeBg: 'var(--net-custom-bg)',
+		badgeFg: 'var(--net-custom-fg)',
 		label: 'Intern',
 		info: 'Alleen tussen VM’s. Geen verbinding met je pc of internet, tenzij een VM (bv. een firewall) routeert.'
 	},
 	lansegment: {
 		color: '#7c3aed',
-		badgeBg: '#ede9fe',
-		badgeFg: '#5b21b6',
+		badgeBg: 'var(--net-custom-bg)',
+		badgeFg: 'var(--net-custom-fg)',
 		label: 'LAN segment',
 		info: 'Intern segment tussen VM’s, zonder DHCP van VMware.'
 	},
 	nat: {
 		color: '#0891b2',
-		badgeBg: '#cffafe',
-		badgeFg: '#155e75',
+		badgeBg: 'var(--net-nat-bg)',
+		badgeFg: 'var(--net-nat-fg)',
 		label: 'NAT',
 		info: 'VM’s gaan naar buiten via het IP van je pc, maar zijn van buitenaf niet bereikbaar.'
 	},
 	hostonly: {
 		color: '#d97706',
-		badgeBg: '#fef3c7',
-		badgeFg: '#92400e',
+		badgeBg: 'var(--net-hostonly-bg)',
+		badgeFg: 'var(--net-hostonly-fg)',
 		label: 'Host-only',
 		info: 'VM’s en jouw pc kunnen elkaar bereiken, verder niets.'
 	},
 	bridged: {
 		color: '#db2777',
-		badgeBg: '#fce7f3',
-		badgeFg: '#9d174d',
+		badgeBg: 'var(--net-bridged-bg)',
+		badgeFg: 'var(--net-bridged-fg)',
 		label: 'Bridged',
 		info: 'VM krijgt een eigen IP van je router, alsof het een aparte pc is.'
 	}
@@ -191,9 +211,9 @@ export function internetLabel(net: Pick<Network, 'type' | 'internet'>): {
 	color: string;
 } {
 	if (net.type === 'bridged')
-		return { text: 'Internet: ja, en zichtbaar op je LAN', color: '#9d174d' };
-	if (net.internet) return { text: 'Internet: ja (uitgaand)', color: '#15803d' };
-	return { text: 'Internet: nee (direct)', color: '#b91c1c' };
+		return { text: 'Internet: ja, en zichtbaar op je LAN', color: 'var(--net-bridged-fg)' };
+	if (net.internet) return { text: 'Internet: ja (uitgaand)', color: 'var(--st-on)' };
+	return { text: 'Internet: nee (direct)', color: 'var(--st-error)' };
 }
 
 export const IP_SOURCE_LABEL: Record<IpSource, string> = {
@@ -238,9 +258,48 @@ export function snifferText(info: IpSnifferInfo | null | undefined): string | nu
 }
 
 /** Andere VM's op hetzelfde netwerk (alleen verbonden adapters). */
-export function sameNetworkVms(networks: Network[], networkId: string, vmId: string): string[] {
+/**
+ * Andere VM's die nu actief zijn op hetzelfde netwerk (aan of gepauzeerd, adapter verbonden),
+ * elk één keer, met een IP als we dat kennen. Uitgeschakelde VM's laten we weg: die kun je
+ * nu toch niet bereiken.
+ */
+export function sameNetworkVms(
+	networks: Network[],
+	networkId: string,
+	vmId: string
+): { vm_id: string; vm_name: string; ip: IpInfo }[] {
 	const net = networks.find((n) => n.id === networkId);
 	if (!net) return [];
-	const names = net.vms.filter((m) => m.vm_id !== vmId && m.connected).map((m) => m.vm_name);
-	return [...new Set(names)];
+	const byVm = new Map<string, { vm_id: string; vm_name: string; ip: IpInfo }>();
+	for (const m of net.vms) {
+		if (m.vm_id === vmId || !m.connected || !isRunning(m.power_state)) continue;
+		const known = byVm.get(m.vm_id);
+		// Twee adapters van één VM op dit netwerk: die met een IP wint.
+		if (!known || (!known.ip.address && m.ip.address))
+			byVm.set(m.vm_id, { vm_id: m.vm_id, vm_name: m.vm_name, ip: m.ip });
+	}
+	return [...byVm.values()];
+}
+
+/** VM's die echt draaien (aan of gepauzeerd): die gebruiken het netwerk. */
+export const isRunning = (state: PowerState) => state === 'on' || state === 'paused';
+
+/**
+ * Netwerkkaart filteren. "Alleen actief": alleen draaiende VM's met een verbonden adapter, en
+ * alleen netwerken waar zo'n VM op zit. Zo zie je welke netwerken nu in gebruik zijn.
+ */
+export function networkView(
+	networks: Network[],
+	opts: { onlyActive: boolean; showDisconnected: boolean }
+): { network: Network; vms: Network['vms']; hidden: number }[] {
+	return networks
+		.map((network) => {
+			const vms = network.vms.filter((m) =>
+				opts.onlyActive
+					? m.connected && isRunning(m.power_state)
+					: opts.showDisconnected || m.connected
+			);
+			return { network, vms, hidden: network.vms.length - vms.length };
+		})
+		.filter((row) => !opts.onlyActive || row.vms.length > 0);
 }

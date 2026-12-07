@@ -36,17 +36,25 @@
 
 	async function load(vmId: string) {
 		const seq = ++loadSeq; // oudere antwoorden negeren als je snel van VM wisselt
+		// De VM (en dus de console) meteen tonen; de netwerken (voor "zelfde netwerk") vullen
+		// het zijpaneel aan zodra ze er zijn. Niet op elkaar wachten.
+		const nets = api.listNetworks().then(
+			(list) => {
+				if (seq === loadSeq) networks = list;
+			},
+			() => {} // zijpaneel toont dan alleen de adapters
+		);
 		try {
-			const [detail, nets] = await Promise.all([api.getVm(vmId), api.listNetworks()]);
+			const detail = await api.getVm(vmId);
 			if (seq !== loadSeq) return;
 			vm = detail;
 			vmStore.update(detail); // bv. na terugzetten naar een snapshot
-			networks = nets;
 			loadError = null;
 		} catch (e) {
 			if (seq !== loadSeq) return;
 			loadError = e instanceof ApiError ? e.message : String(e);
 		}
+		await nets;
 	}
 
 	$effect(() => {
@@ -273,7 +281,21 @@
 							{#if a.ip.detail}<div class="muted small">{a.ip.detail}</div>{/if}
 							{#if a.mac}<div class="muted small mono">MAC {a.mac}</div>{/if}
 							{#if others.length}
-								<div class="muted small">Zelfde netwerk: {others.join(', ')}</div>
+								<div class="peers">
+									<div class="peers-title">Ook actief op dit netwerk</div>
+									<ul>
+										{#each others as o (o.vm_id)}
+											<li>
+												<a href={resolve('/machines/[id]', { id: o.vm_id })}>{o.vm_name}</a>
+												<span
+													class="mono peer-ip"
+													title={o.ip.address ? ipSourceText(o.ip) : (o.ip.detail ?? 'IP onbekend')}
+													>{o.ip.address ?? 'IP onbekend'}</span
+												>
+											</li>
+										{/each}
+									</ul>
+								</div>
 							{/if}
 						</div>
 					{/each}
@@ -286,6 +308,34 @@
 {/if}
 
 <style>
+	.peers {
+		margin-top: 4px;
+		border-top: 1px solid var(--border);
+		padding-top: 6px;
+	}
+	.peers-title {
+		font-size: 12px;
+		color: var(--muted);
+		margin-bottom: 2px;
+	}
+	.peers ul {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+	}
+	.peers li {
+		display: flex;
+		justify-content: space-between;
+		gap: 8px;
+		font-size: 13px;
+	}
+	.peer-ip {
+		color: var(--text-2);
+		font-size: 12px;
+	}
 	.page {
 		display: flex;
 		flex-direction: column;
@@ -317,8 +367,8 @@
 		font-size: 11px;
 		font-weight: 600;
 		letter-spacing: 0.02em;
-		color: #6d28d9;
-		background: #f3e8ff;
+		color: var(--tag-fg);
+		background: var(--tag-bg);
 		border-radius: 999px;
 		padding: 2px 8px;
 	}
@@ -411,7 +461,7 @@
 		font-weight: 600;
 		padding: 1px 6px;
 		border-radius: 999px;
-		background: #e5e7eb;
+		background: var(--border);
 		color: var(--text-2);
 	}
 	.ip {

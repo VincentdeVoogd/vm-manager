@@ -104,6 +104,11 @@ class ConsoleInfo(BaseModel):
     password_known: bool = Field(
         default=False, description="De backend kent het wachtwoord (anders vraagt de UI het)"
     )
+    physical_keymap: bool = Field(
+        default=False,
+        description="De .vmx gebruikt onze toetsentabel (nodig voor de <>-toets in de modus "
+        "'fysieke toetsen'); bijwerken kan door de console opnieuw aan te zetten",
+    )
 
 
 class ConsoleEnableRequest(BaseModel):
@@ -289,6 +294,11 @@ class HostAdapter(BaseModel):
     is_virtual: bool = Field(description="True voor de VMware-adapters (VMnetX) op de host")
 
 
+class HostMemory(BaseModel):
+    total_mb: int
+    available_mb: int
+
+
 class HostInfo(BaseModel):
     hostname: str
     os: str
@@ -296,6 +306,7 @@ class HostInfo(BaseModel):
     hypervisor_reachable: bool
     adapters: list[HostAdapter] = []
     ip_sniffer: IpSnifferInfo | None = None
+    memory: HostMemory | None = Field(default=None, description="Geheugen van de pc zelf")
 
 
 class IpSnifferState(StrEnum):

@@ -4,6 +4,7 @@
 	import {
 		internetLabel,
 		ipSourceText,
+		networkView,
 		NETWORK_STYLE,
 		POWER_COLOR,
 		POWER_LABEL,
@@ -18,15 +19,28 @@
 	let error = $state<string | null>(null);
 	let loaded = $state(false);
 	let showDisconnected = $state(false);
+	let onlyActive = $state(readOnlyActive());
+
+	function readOnlyActive(): boolean {
+		try {
+			return localStorage.getItem('vmm.networks.onlyActive') === 'true';
+		} catch {
+			return false;
+		}
+	}
+	$effect(() => localStorage.setItem('vmm.networks.onlyActive', String(onlyActive)));
+
+	const rows = $derived(networkView(networks, { onlyActive, showDisconnected }));
 
 	const sniffer = $derived(snifferText(host?.ip_sniffer));
 	const physical = $derived(
 		host?.adapters.filter((a) => !a.is_virtual && a.is_up && a.ipv4.length > 0) ?? []
 	);
+	// Met "Alleen actief" ook hier alleen VM's die nu draaien (die zijn nu zichtbaar).
 	const bridgedExposed = $derived(
-		networks
-			.filter((n) => n.type === 'bridged')
-			.flatMap((n) => n.vms.filter((m) => m.connected).map((m) => m.vm_name))
+		rows
+			.filter((r) => r.network.type === 'bridged')
+			.flatMap((r) => r.vms.filter((m) => m.connected).map((m) => m.vm_name))
 	);
 
 	async function load() {
@@ -54,7 +68,11 @@
 			<p>Elke kolom is een netwerk. Je ziet meteen welke VM waar hangt, met welk IP, en wat naar buiten kan.</p>
 		</div>
 		<label class="toggle">
-			<input type="checkbox" bind:checked={showDisconnected} />
+			<input type="checkbox" bind:checked={onlyActive} />
+			Alleen actief
+		</label>
+		<label class="toggle" class:disabled={onlyActive}>
+			<input type="checkbox" bind:checked={showDisconnected} disabled={onlyActive} />
 			Toon niet-verbonden adapters
 		</label>
 		<button class="btn" onclick={load}>Vernieuwen</button>
@@ -66,7 +84,7 @@
 		<p class="muted">Netwerken laden…</p>
 	{:else}
 		<div class="card hostbar">
-			<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#374151" stroke-width="2" aria-hidden="true"
+			<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--text-2)" stroke-width="2" aria-hidden="true"
 				><rect x="2" y="4" width="20" height="13" rx="2"></rect><path d="M8 21h8"></path></svg
 			>
 			<strong>Jouw pc (host){host ? ` · ${host.hostname}` : ''}</strong>
@@ -89,16 +107,21 @@
 				{bridgedExposed.join(', ')}
 				{bridgedExposed.length === 1 ? 'staat' : 'staan'} op Bridged en
 				{bridgedExposed.length === 1 ? 'is' : 'zijn'} daardoor zichtbaar voor iedereen op je thuisnetwerk
-				(als de VM draait).
+				{onlyActive ? "" : "(als de VM draait)"}.
 			</div>
 		{/if}
 
+		{#if onlyActive && rows.length === 0}
+			<p class="muted">Geen VM aan, dus ook geen actief netwerk. Zet "Alleen actief" uit om alle netwerken te zien.</p>
+		{/if}
+
 		<div class="grid">
-			{#each networks as net (net.id)}
+			{#each rows as row (row.network.id)}
+				{@const net = row.network}
 				{@const style = NETWORK_STYLE[net.type]}
 				{@const internet = internetLabel(net)}
-				{@const visible = net.vms.filter((m) => showDisconnected || m.connected)}
-				{@const hidden = net.vms.length - visible.length}
+				{@const visible = row.vms}
+				{@const hidden = row.hidden}
 				<section class="card column" aria-labelledby="net-{net.id}">
 					<div class="bar" style:background={style.color}></div>
 					<div class="body">
@@ -145,7 +168,7 @@
 							</p>
 						{/if}
 						{#if hidden && visible.length}
-							<p class="muted small">+ {hidden} niet verbonden</p>
+							<p class="muted small">+ {hidden} {onlyActive ? 'uit of niet verbonden' : 'niet verbonden'}</p>
 						{/if}
 					</div>
 				</section>
@@ -187,6 +210,9 @@
 		font-size: 13px;
 		color: var(--text-2);
 		height: 40px;
+	}
+	.toggle.disabled {
+		opacity: 0.55;
 	}
 	.hostbar {
 		padding: 14px 16px;
@@ -247,7 +273,7 @@
 		list-style: none;
 		margin: 0;
 		padding: 10px 0 0;
-		border-top: 1px solid #f3f4f6;
+		border-top: 1px solid var(--divider);
 		display: flex;
 		flex-direction: column;
 		gap: 6px;
@@ -288,7 +314,7 @@
 		white-space: nowrap;
 	}
 	.warn {
-		color: #b45309;
+		color: var(--st-paused);
 	}
 	.muted {
 		color: var(--muted);
@@ -299,7 +325,7 @@
 	}
 	.empty {
 		padding: 8px 0;
-		border-top: 1px solid #f3f4f6;
+		border-top: 1px solid var(--divider);
 	}
 	.label {
 		margin-left: 0.3em;

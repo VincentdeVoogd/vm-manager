@@ -76,3 +76,8 @@ def test_hypervisor_down_gives_502(settings) -> None:
         r = c.get("/api/vms", headers={"Authorization": "Bearer test-token-123"})
     assert r.status_code == 502
     assert r.json()["code"] == "hypervisor_unavailable"
+
+
+def test_host_has_memory(client) -> None:
+    memory = client.get("/api/host").json()["memory"]
+    assert memory == {"total_mb": 32768, "available_mb": 20480}

@@ -14,7 +14,7 @@ const vm = (over: Partial<VMDetail> = {}): VMDetail => ({
 	path: 'C:\\VMs\\Kali test\\Kali test.vmx',
 	tools_running: null,
 	adapters: [],
-	console: { enabled: false, port: null, local_only: false, password_known: false },
+	console: { enabled: false, port: null, local_only: false, password_known: false, physical_keymap: false },
 	linked_clone_of: null,
 	linked_clones: [],
 	...over

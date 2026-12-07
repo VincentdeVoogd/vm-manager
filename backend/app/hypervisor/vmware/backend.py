@@ -22,6 +22,7 @@ from app.hypervisor.base import (
     SnapshotNotFound,
     VMNotFound,
 )
+from app.hypervisor.vmware.keymap import KEYMAP_NAME, KeymapError
 from app.hypervisor.vmware.netconfig import NatConfig, VMwareNetConfig
 from app.hypervisor.vmware.process import VmrestLauncher
 from app.hypervisor.vmware.snapshots import VmsdInfo, read_vmsd, without_missing_clones
@@ -55,7 +56,7 @@ from app.models import (
     VMSummary,
 )
 from app.services.console import generate_vnc_password, pick_vnc_port
-from app.services.host import host_adapters, host_basics
+from app.services.host import host_adapters, host_basics, host_memory
 from app.services.ip_resolver import IpResolver, SeenIp, normalize_mac
 from app.services.ip_sniffer import IpSnifferClient
 from app.services.network_map import NetworkDef, build_networks
@@ -159,13 +160,16 @@ class VMwareBackend(HypervisorBackend):
         netconfig: VMwareNetConfig,
         vmrun: Vmrun | None = None,
         vmnet_cache_seconds: float = 30.0,
+        vmnet_max_stale_seconds: float = 600.0,
         sniffer: IpSnifferClient | None = None,
         launcher: VmrestLauncher | None = None,
         save_credentials: Callable[[str, str], None] | None = None,
         vmrest_cfg: Path | None = None,
+        keymap: Callable[[], Path] | None = None,
     ) -> None:
         self.vmrest = vmrest
         self.netconfig = netconfig
+        self._keymap = keymap  # maakt de eigen VNC-toetsentabel en geeft het pad
         self.sniffer = sniffer  # optionele IP-sniffer-service (alleen lezen)
         # Instelscherm: vmrest zelf starten, gegevens bewaren (Credential Manager), en
         # nagaan of 'vmrest -C' ooit gebeurde (dan bestaat vmrest.cfg in je profiel).
@@ -176,15 +180,26 @@ class VMwareBackend(HypervisorBackend):
         self._action_locks: dict[str, asyncio.Lock] = {}
         # vmrest GET /vmnet duurt ~2,3 s (gemeten met vmrest 1.3.1) en verandert zelden.
         self._vmnet_cache_seconds = vmnet_cache_seconds
+        self._vmnet_max_stale = vmnet_max_stale_seconds
         self._vmnet_cache: tuple[float, list[VmrestVmnet]] | None = None
         self._vmnet_lock = asyncio.Lock()
+        self._vmnet_refresh: asyncio.Task[None] | None = None
         # Snapshots van draaiende VM's waarvan vmrun nog geheugen wegschrijft.
         self._pending_snapshots: dict[str, tuple[PendingSnapshot, asyncio.Task[None]]] = {}
         self._snapshot_errors: dict[str, str] = {}
         self._snapshot_poll_seconds = 0.5
         self._snapshot_appear_timeout = 120.0
 
+    async def warmup(self) -> None:
+        """Bij het opstarten: de trage netwerklijst alvast ophalen."""
+        try:
+            await self._fetch_vmnets()
+        except HypervisorError as exc:
+            log.debug("Netwerken vooraf ophalen mislukt: %s", exc)
+
     async def close(self) -> None:
+        if self._vmnet_refresh is not None:
+            self._vmnet_refresh.cancel()
         await self.vmrest.close()
         if self.launcher is not None:
             self.launcher.stop()
@@ -302,14 +317,44 @@ class VMwareBackend(HypervisorBackend):
         raise VMNotFound(vm_id)
 
     async def _cached_vmnets(self) -> list[VmrestVmnet]:
+        """vmrest GET /vmnet duurt ~2,3 s (gemeten, WS 17; alle andere calls ~10 ms).
+
+        "Stale-while-revalidate": na vmnet_cache_seconds krijg je meteen de vorige lijst en
+        halen we op de achtergrond een nieuwe. Alleen als de lijst ontbreekt of heel oud is
+        (vmnet_max_stale_seconds) wacht het request erop. De netwerkinstellingen veranderen
+        zelden (Virtual Network Editor), dus dat is een goede ruil.
+        """
+        cache = self._vmnet_cache
+        if cache is not None:
+            age = time.monotonic() - cache[0]
+            if age < self._vmnet_cache_seconds:
+                return cache[1]
+            if age < self._vmnet_max_stale:
+                self._refresh_vmnets_in_background()
+                return cache[1]
+        return await self._fetch_vmnets()
+
+    async def _fetch_vmnets(self) -> list[VmrestVmnet]:
         # Lock: bij gelijktijdige requests maar één trage /vmnet-call.
         async with self._vmnet_lock:
-            now = time.monotonic()
-            if self._vmnet_cache and now - self._vmnet_cache[0] < self._vmnet_cache_seconds:
-                return self._vmnet_cache[1]
+            cache = self._vmnet_cache
+            if cache and time.monotonic() - cache[0] < self._vmnet_cache_seconds:
+                return cache[1]  # net door een ander request opgehaald
             vmnets = await self.vmrest.list_vmnets()  # fouten niet cachen
             self._vmnet_cache = (time.monotonic(), vmnets)
             return vmnets
+
+    def _refresh_vmnets_in_background(self) -> None:
+        if self._vmnet_refresh is not None and not self._vmnet_refresh.done():
+            return
+
+        async def refresh() -> None:
+            try:
+                await self._fetch_vmnets()
+            except HypervisorError as exc:  # vorige lijst blijft gelden
+                log.debug("Netwerken vernieuwen mislukt: %s", exc)
+
+        self._vmnet_refresh = asyncio.create_task(refresh())
 
     async def _net_context(self) -> _NetContext:
         nat = self.netconfig.nat()
@@ -589,8 +634,22 @@ class VMwareBackend(HypervisorBackend):
                 updates["RemoteDisplay.vnc.password"] = generate_vnc_password()
                 # Een oud, versluierd wachtwoord zou het nieuwe kunnen overschaduwen.
                 updates["RemoteDisplay.vnc.key"] = None
+            keymap = await self._ensure_keymap()
+            if keymap is not None:
+                updates["RemoteDisplay.vnc.keyMapFile"] = str(keymap)
             await self._write(path, updates)
             return _console_info(await asyncio.to_thread(self._read_vmx, vm))
+
+    async def _ensure_keymap(self) -> Path | None:
+        """Toetsentabel (opnieuw) schrijven; zonder tabel werkt de console ook, op de
+        <>-toets na. Daarom alleen een waarschuwing als het mislukt."""
+        if self._keymap is None:
+            return None
+        try:
+            return await asyncio.to_thread(self._keymap)
+        except (KeymapError, OSError) as exc:
+            log.warning("Eigen VNC-toetsentabel niet beschikbaar: %s", exc)
+            return None
 
     async def disable_console(self, vm_id: str) -> ConsoleInfo:
         async with self._lock_for(vm_id):
@@ -606,6 +665,8 @@ class VMwareBackend(HypervisorBackend):
         cfg = vnc_config(vmx)
         if not cfg.enabled or cfg.port is None:
             raise ActionNotAllowed("VNC staat niet aan voor deze VM")
+        if cfg.keymap_file:
+            await self._ensure_keymap()  # bestand weg (bv. opgeruimd)? Dan opnieuw maken.
         state = await self._power(vm, _RunningVMs(self.vmrun))
         if state not in (PowerState.ON, PowerState.PAUSED):
             raise ActionNotAllowed("Start de VM eerst; de console werkt alleen als hij draait")
@@ -890,6 +951,7 @@ class VMwareBackend(HypervisorBackend):
             hypervisor_reachable=reachable,
             adapters=adapters,
             ip_sniffer=(await self.sniffer.read()).info() if self.sniffer else None,
+            memory=host_memory(),
         )
 
 
@@ -983,6 +1045,7 @@ def _console_info(vmx: dict[str, str]) -> ConsoleInfo:
         port=cfg.port,
         local_only=cfg.local_only,
         password_known=cfg.password is not None,
+        physical_keymap=bool(cfg.keymap_file) and Path(cfg.keymap_file).name == KEYMAP_NAME,
     )
 
 

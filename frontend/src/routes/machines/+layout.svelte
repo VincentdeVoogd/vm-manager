@@ -306,8 +306,8 @@
 	.tpl {
 		font-size: 10px;
 		font-weight: 600;
-		color: #6d28d9;
-		background: #f3e8ff;
+		color: var(--tag-fg);
+		background: var(--tag-bg);
 		border-radius: 999px;
 		padding: 0 6px;
 		flex-shrink: 0;

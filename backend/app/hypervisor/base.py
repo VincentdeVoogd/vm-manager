@@ -141,5 +141,8 @@ class HypervisorBackend(ABC):
         """Gegevens voor de hypervisor-API instellen (alleen VMware)."""
         raise ActionNotAllowed("Deze backend heeft geen instellingen nodig")
 
+    async def warmup(self) -> None:  # noqa: B027 - optioneel om te overschrijven
+        """Na het opstarten op de achtergrond trage gegevens alvast ophalen."""
+
     async def close(self) -> None:  # noqa: B027 - optioneel om te overschrijven
         """Resources vrijgeven (HTTP-clients e.d.)."""

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
 	actionsFor,
+	formatGb,
 	formatMemory,
 	groupVms,
 	guestOsLabel,
@@ -10,9 +11,11 @@ import {
 	sameNetworkVms,
 	snifferText,
 	subnetLabel,
-	timeAgo
+	timeAgo,
+	networkView,
+	vmResourceUsage
 } from './format';
-import type { Network, PowerState, VMSummary } from './types';
+import type { IpSource, Network, PowerState, VMSummary } from './types';
 
 const vm = (name: string, power_state: PowerState): VMSummary => ({
 	id: name.toUpperCase().replace(/\W/g, ''),
@@ -83,15 +86,24 @@ describe('netwerk', () => {
 		expect(internetLabel({ type: 'bridged', internet: true }).text).toContain('LAN');
 	});
 
-	it('vindt andere verbonden VMs op hetzelfde netwerk', () => {
-		const member = (vm_id: string, vm_name: string, connected = true, adapter_index = 0) => ({
+	it('toont alleen andere actieve VMs op hetzelfde netwerk, met IP', () => {
+		const member = (
+			vm_id: string,
+			vm_name: string,
+			{
+				connected = true,
+				adapter_index = 0,
+				power_state = 'on' as PowerState,
+				ip = null as string | null
+			} = {}
+		) => ({
 			vm_id,
 			vm_name,
-			power_state: 'off' as const,
+			power_state,
 			adapter_index,
 			mac: null,
 			connected,
-			ip: { address: null, source: 'unknown' as const, detail: null }
+			ip: { address: ip, source: (ip ? 'dhcp_lease' : 'unknown') as IpSource, detail: null }
 		});
 		const nets: Network[] = [
 			{
@@ -107,13 +119,19 @@ describe('netwerk', () => {
 				warning: null,
 				vms: [
 					member('A', 'pfSense'),
-					member('A', 'pfSense', true, 1),
+					member('A', 'pfSense', { adapter_index: 1, ip: '10.0.0.1' }),
 					member('B', 'Kali'),
-					member('C', 'Los', false)
+					member('C', 'Los', { connected: false }),
+					member('D', 'Uit', { power_state: 'off', ip: '10.0.0.9' }),
+					member('E', 'Pauze', { power_state: 'paused' })
 				]
 			}
 		];
-		expect(sameNetworkVms(nets, 'vmnet2', 'B')).toEqual(['pfSense']);
+		const others = sameNetworkVms(nets, 'vmnet2', 'B');
+		expect(others.map((o) => [o.vm_name, o.ip.address])).toEqual([
+			['pfSense', '10.0.0.1'],
+			['Pauze', null]
+		]);
 		expect(sameNetworkVms(nets, 'vmnet9', 'B')).toEqual([]);
 	});
 });
@@ -170,5 +188,85 @@ describe('IP-bron en sniffer', () => {
 		expect(
 			snifferText({ state: 'running', detail: null, active: false, networks: [], sightings: 3 })
 		).toBe('IP-sniffer wacht: geen VM aan');
+	});
+});
+
+describe('vmResourceUsage', () => {
+	const vmOf = (
+		power_state: VMSummary['power_state'],
+		cpus: number | null,
+		memory_mb: number | null
+	) =>
+		({
+			id: power_state,
+			name: 'x',
+			power_state,
+			guest_os: null,
+			cpus,
+			memory_mb,
+			encrypted: false,
+			is_template: false
+		}) as VMSummary;
+
+	it('telt alleen draaiende en gepauzeerde VMs', () => {
+		const usage = vmResourceUsage([
+			vmOf('on', 4, 2048),
+			vmOf('paused', 2, 1024),
+			vmOf('suspended', 8, 8192),
+			vmOf('off', 1, 512)
+		]);
+		expect(usage).toEqual({ count: 2, cpus: 6, memoryMb: 3072 });
+	});
+
+	it('onbekende waarden tellen als 0', () => {
+		expect(vmResourceUsage([vmOf('on', null, null)])).toEqual({ count: 1, cpus: 0, memoryMb: 0 });
+	});
+
+	it('formatGb', () => {
+		expect(formatGb(2048)).toBe('2 GB');
+		expect(formatGb(32304)).toBe('31,5 GB');
+	});
+});
+
+describe('networkView', () => {
+	const member = (vm_id: string, power_state: PowerState, connected = true) => ({
+		vm_id,
+		vm_name: vm_id,
+		power_state,
+		adapter_index: 0,
+		mac: null,
+		connected,
+		ip: { address: null, source: 'unknown' as const, detail: null }
+	});
+	const net = (id: string, vms: ReturnType<typeof member>[]): Network => ({
+		id,
+		name: id,
+		type: 'nat',
+		subnet: null,
+		netmask: null,
+		gateway: null,
+		dhcp: false,
+		label: null,
+		internet: true,
+		warning: null,
+		vms
+	});
+	const nets = [
+		net('vmnet8', [member('aan', 'on'), member('uit', 'off'), member('los', 'on', false)]),
+		net('vmnet3', [member('pauze', 'paused')]),
+		net('vmnet1', [member('uit2', 'off')])
+	];
+
+	it('alleen actief: draaiende, verbonden VMs en alleen netwerken waar die op zitten', () => {
+		const view = networkView(nets, { onlyActive: true, showDisconnected: true });
+		expect(view.map((r) => r.network.id)).toEqual(['vmnet8', 'vmnet3']);
+		expect(view[0].vms.map((m) => m.vm_id)).toEqual(['aan']);
+		expect(view[0].hidden).toBe(2);
+	});
+
+	it('standaard: alle netwerken, niet-verbonden adapters verborgen', () => {
+		const view = networkView(nets, { onlyActive: false, showDisconnected: false });
+		expect(view).toHaveLength(3);
+		expect(view[0].vms.map((m) => m.vm_id)).toEqual(['aan', 'uit']);
 	});
 });

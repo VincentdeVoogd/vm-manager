@@ -18,6 +18,7 @@ from app.models import (
     ConsoleInfo,
     HostAdapter,
     HostInfo,
+    HostMemory,
     IpInfo,
     IpSource,
     Network,
@@ -377,6 +378,7 @@ class FakeBackend(HypervisorBackend):
             os="Windows 11",
             hypervisor=self.name,
             hypervisor_reachable=True,
+            memory=HostMemory(total_mb=32768, available_mb=20480),
             adapters=[
                 HostAdapter(
                     name="Wi-Fi",

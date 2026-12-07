@@ -1,4 +1,4 @@
-"""Informatie over de host-pc: naam, OS en fysieke netwerkadapters."""
+"""Informatie over de host-pc: naam, OS, geheugen en fysieke netwerkadapters."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import socket
 
 import psutil
 
-from app.models import HostAdapter
+from app.models import HostAdapter, HostMemory
 
 # Namen van adapters die niet je fysieke verbinding naar buiten zijn: hypervisors en VPN's.
 _VIRTUAL_HINTS = (
@@ -70,3 +70,9 @@ def host_adapters() -> list[HostAdapter]:
 
 def host_basics() -> tuple[str, str]:
     return socket.gethostname(), f"{platform.system()} {platform.release()}"
+
+
+def host_memory() -> HostMemory:
+    """Totaal en beschikbaar werkgeheugen van de pc (zoals Taakbeheer het toont)."""
+    mem = psutil.virtual_memory()
+    return HostMemory(total_mb=mem.total // 2**20, available_mb=mem.available // 2**20)

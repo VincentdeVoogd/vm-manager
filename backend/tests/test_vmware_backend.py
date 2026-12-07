@@ -236,12 +236,47 @@ async def test_vmnet_list_is_cached(backend, mock_vmrest) -> None:
 
 async def test_vmnet_cache_expires(fixtures, mock_vmrest) -> None:
     b = VMwareBackend(
-        VmrestClient(BASE, ("u", "p")), VMwareNetConfig(fixtures, fixtures), vmnet_cache_seconds=0
+        VmrestClient(BASE, ("u", "p")),
+        VMwareNetConfig(fixtures, fixtures),
+        vmnet_cache_seconds=0,
+        vmnet_max_stale_seconds=0,
     )
     try:
         await b.get_vm(ROUTER)
         await b.get_vm(ROUTER)
         assert _vmnet_calls(mock_vmrest) == 2
+    finally:
+        await b.close()
+
+
+async def test_stale_vmnets_are_refreshed_in_background(fixtures, mock_vmrest) -> None:
+    # Na de cachetijd: meteen de vorige lijst, en één nieuwe ophaling op de achtergrond.
+    b = VMwareBackend(VmrestClient(BASE, ("u", "p")), VMwareNetConfig(fixtures, fixtures))
+    try:
+        await b.warmup()
+        assert _vmnet_calls(mock_vmrest) == 1
+        stamp, vmnets = b._vmnet_cache
+        b._vmnet_cache = (stamp - 60, vmnets)  # 60 s oud: verouderd, maar bruikbaar
+
+        nets = await b.list_networks()
+        await b.list_networks()  # zelfde achtergrondtaak, geen tweede ophaling
+        assert b._vmnet_refresh is not None
+        await b._vmnet_refresh
+        assert _vmnet_calls(mock_vmrest) == 2
+        assert b._vmnet_cache[0] >= stamp  # vernieuwd (niet meer 60 s oud)
+        assert {n.id for n in nets} == {n.id for n in await b.list_networks()}
+        assert _vmnet_calls(mock_vmrest) == 2  # nu weer vers
+    finally:
+        await b.close()
+
+
+async def test_warmup_ignores_unreachable_vmrest(fixtures) -> None:
+    b = VMwareBackend(
+        VmrestClient("http://127.0.0.1:1/api", ("u", "p"), timeout=0.5),
+        VMwareNetConfig(fixtures, fixtures),
+    )
+    try:
+        await b.warmup()  # geen fout: de app start ook zonder vmrest
     finally:
         await b.close()
 

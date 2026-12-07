@@ -44,6 +44,8 @@ export interface ConsoleInfo {
 	/** false terwijl enabled: VMware luistert ook op het netwerk (0.0.0.0) */
 	local_only: boolean;
 	password_known: boolean;
+	/** De .vmx gebruikt onze toetsentabel (nodig voor de <>-toets in de modus 'fysiek') */
+	physical_keymap: boolean;
 }
 
 export interface ConsoleSession {
@@ -103,6 +105,8 @@ export interface HostInfo {
 	hypervisor_reachable: boolean;
 	adapters: HostAdapter[];
 	ip_sniffer?: IpSnifferInfo | null;
+	/** Werkgeheugen van de pc zelf */
+	memory?: { total_mb: number; available_mb: number } | null;
 }
 
 export interface IpSnifferInfo {
