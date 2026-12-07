@@ -5,9 +5,12 @@ import {
 	groupVms,
 	guestOsLabel,
 	internetLabel,
+	ipSourceText,
 	netmaskToPrefix,
 	sameNetworkVms,
-	subnetLabel
+	snifferText,
+	subnetLabel,
+	timeAgo
 } from './format';
 import type { Network, PowerState, VMSummary } from './types';
 
@@ -123,5 +126,49 @@ describe('VM-weergave', () => {
 		expect(guestOsLabel(null)).toBe('Onbekend OS');
 		expect(formatMemory(4096)).toBe('4 GB RAM');
 		expect(formatMemory(6208)).toBe('6,1 GB RAM');
+	});
+});
+
+describe('IP-bron en sniffer', () => {
+	const now = new Date('2026-12-07T12:00:00Z');
+
+	it('toont hoe lang geleden een IP gezien werd', () => {
+		expect(timeAgo('2026-12-07T11:59:40Z', now)).toBe('net nu');
+		expect(timeAgo('2026-12-07T11:57:00Z', now)).toBe('3 min geleden');
+		expect(timeAgo('2026-12-07T09:30:00Z', now)).toBe('2 u geleden');
+		expect(timeAgo('kapot', now)).toBe('');
+		const ip = { address: '192.168.3.1', source: 'seen', detail: null } as const;
+		expect(ipSourceText({ ...ip, seen_at: '2026-12-07T11:55:00Z' }, now)).toBe(
+			'gezien op het netwerk · 5 min geleden'
+		);
+		expect(ipSourceText({ ...ip, source: 'tools' }, now)).toBe('via VMware Tools');
+	});
+
+	it('beschrijft de toestand van de service', () => {
+		expect(snifferText(null)).toBeNull();
+		expect(
+			snifferText({
+				state: 'running',
+				detail: null,
+				active: true,
+				networks: ['vmnet3', 'vmnet11'],
+				sightings: 1
+			})
+		).toBe('IP-sniffer actief op VMnet3, VMnet11 · 1 waarneming');
+		expect(
+			snifferText({ state: 'error', detail: 'kapot', active: false, networks: [], sightings: 0 })
+		).toBe('IP-sniffer: kapot');
+		expect(
+			snifferText({
+				state: 'not_installed',
+				detail: null,
+				active: false,
+				networks: [],
+				sightings: 0
+			})
+		).toContain('niet geïnstalleerd');
+		expect(
+			snifferText({ state: 'running', detail: null, active: false, networks: [], sightings: 3 })
+		).toBe('IP-sniffer wacht: geen VM aan');
 	});
 });

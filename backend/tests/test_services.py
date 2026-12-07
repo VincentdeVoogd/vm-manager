@@ -13,7 +13,7 @@ from app.models import (
     PowerState,
     VMDetail,
 )
-from app.services.ip_resolver import IpResolver
+from app.services.ip_resolver import IpResolver, SeenIp
 from app.services.network_map import BRIDGED_WARNING, NetworkDef, build_networks
 
 MAC = "00:0c:29:aa:00:01"
@@ -156,3 +156,50 @@ def test_host_adapters_filter_vpn_and_link_local() -> None:
     assert result["Tailscale"].is_virtual and result["Tailscale"].ipv4 == []
     assert result["VMware Network Adapter VMnet3"].is_virtual
     assert "Leeg" not in result
+
+
+# --- gezien op het netwerk (IP-sniffer) ----------------------------------------------------
+
+
+def _seen(ip: str, minute: int, network: str = "vmnet11", mac: str = MAC) -> SeenIp:
+    return SeenIp(network=network, mac=mac, ip=ip, last_seen=NOW.replace(minute=minute))
+
+
+def test_seen_ip_only_on_same_network_and_newest_wins() -> None:
+    r = IpResolver(
+        now=NOW,
+        seen=[_seen("10.0.0.7", 1), _seen("10.0.0.8", 20), _seen("172.16.0.1", 25, "vmnet3")],
+    )
+    info = r.resolve(MAC.upper(), network_id="vmnet11")
+    assert (info.address, info.source) == ("10.0.0.8", IpSource.SEEN)
+    assert info.seen_at == NOW.replace(minute=20)
+    assert info.detail == "Eerder ook gezien: 10.0.0.7"
+    # Ander netwerk of geen netwerk-id: geen waarneming gebruiken.
+    assert r.resolve(MAC, network_id="vmnet5").source == IpSource.UNKNOWN
+    assert r.resolve(MAC).source == IpSource.UNKNOWN
+
+
+def test_seen_ip_after_tools_lease_and_mactoip() -> None:
+    seen = [_seen("10.0.0.99", 29, "vmnet3")]
+    r = IpResolver({MAC: _lease(datetime(2026, 12, 7, 11, tzinfo=UTC))}, now=NOW, seen=seen)
+    assert r.resolve(MAC, network=NET, network_id="vmnet3").source == IpSource.DHCP_LEASE
+    r = IpResolver(mac_to_ip={MAC: "10.0.0.9"}, now=NOW, seen=seen)
+    assert r.resolve(MAC, network=NET, network_id="vmnet3").source == IpSource.MAC_TO_IP
+    r = IpResolver(now=NOW, seen=seen)
+    assert r.resolve(MAC, {MAC: "10.0.0.1"}, NET, "vmnet3").source == IpSource.TOOLS
+    # Tools draait maar zonder IPv4 (Kali - User): de waarneming vult het gat.
+    assert r.resolve(MAC, {MAC: None}, NET, "vmnet3").address == "10.0.0.99"
+
+
+def test_seen_ip_beats_expired_lease_only_when_newer_and_different() -> None:
+    expired = _lease(datetime(2026, 12, 7, 10, 0, tzinfo=UTC))  # NOW = 10:30
+    newer = _seen("10.0.0.50", 15, "vmnet3")
+    r = IpResolver({MAC: expired}, now=NOW, seen=[newer])
+    assert r.resolve(MAC, network=NET, network_id="vmnet3").address == "10.0.0.50"
+    # Zelfde IP gezien: gewoon de lease (met "verlopen"-uitleg) houden.
+    r = IpResolver({MAC: expired}, now=NOW, seen=[_seen("10.0.0.5", 15, "vmnet3")])
+    assert r.resolve(MAC, network=NET, network_id="vmnet3").source == IpSource.DHCP_LEASE
+    # Lease nog geldig: lease wint.
+    valid = _lease(datetime(2026, 12, 7, 11, tzinfo=UTC))
+    r = IpResolver({MAC: valid}, now=NOW, seen=[newer])
+    assert r.resolve(MAC, network=NET, network_id="vmnet3").address == "10.0.0.5"

@@ -1,0 +1,6 @@
+len   43 src 00:0c:29:00:1a:37 dst 00:50:56:fe:d0:bf IP src 192.168.92.138  dst 192.168.92.2    ICMP ping request - len=9 type=8
+  00:0c:29:00:1a:37 08 00 4d d2 a8 04 02 29 00 
+len   43 src 00:50:56:fe:d0:bf dst 00:0c:29:00:1a:37 IP src 192.168.92.2    dst 192.168.92.138  ICMP ping reply
+len   42 src 00:50:56:c0:00:03 dst ff:ff:ff:ff:ff:ff ARP sender 00:50:56:c0:00:03 192.168.92.1    target 00:00:00:00:00:00 192.168.92.2    ARP request
+len   43 src 00:50:56:fe:d0:bf dst 00:0c:29:00:1a:37 IP src 192.168.92.2    dst 192.168.92.138  ICMP ping reply
+len   43 src 00:0c:29:00:1a:37 dst 00:50:56:fe:d0:bf IP src 1

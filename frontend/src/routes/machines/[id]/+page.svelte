@@ -7,7 +7,7 @@
 	import {
 		ACTION_BUSY,
 		actionsFor,
-		IP_SOURCE_LABEL,
+		ipSourceText,
 		NETWORK_STYLE,
 		POWER_COLOR,
 		POWER_LABEL,
@@ -264,7 +264,7 @@
 							<div class="ip">
 								{#if a.ip.address}
 									<span class="mono">{a.ip.address}</span>
-									<span class="source">{IP_SOURCE_LABEL[a.ip.source]}</span>
+									<span class="source">{ipSourceText(a.ip)}</span>
 								{:else}
 									<span class="mono">—</span>
 									<span class="source">IP onbekend</span>

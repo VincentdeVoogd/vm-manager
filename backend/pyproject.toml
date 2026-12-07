@@ -19,6 +19,11 @@ dev = [
     "respx>=0.23.1",
     "ruff>=0.17.6",
 ]
+helper = [
+    "pyinstaller>=6.11",
+    "pywin32>=311 ; sys_platform == 'win32'",
+    "pywinpty>=2.0 ; sys_platform == 'win32'",
+]
 
 [tool.uv]
 package = false

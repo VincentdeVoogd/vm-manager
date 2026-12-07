@@ -48,6 +48,7 @@ class IpSource(StrEnum):
     TOOLS = "tools"  # gerapporteerd door VMware Tools
     DHCP_LEASE = "dhcp_lease"  # uit vmnetdhcp.leases (MAC → IP)
     MAC_TO_IP = "mactoip"  # statische DHCP-koppeling in VMware
+    SEEN = "seen"  # gezien op het netwerk (IP-sniffer-service)
     UNKNOWN = "unknown"
 
 
@@ -55,6 +56,9 @@ class IpInfo(BaseModel):
     address: str | None = None
     source: IpSource = IpSource.UNKNOWN
     detail: str | None = Field(default=None, description="Extra uitleg, bv. 'lease verlopen'")
+    seen_at: datetime | None = Field(
+        default=None, description="Bij bron 'seen': wanneer dit IP het laatst gezien werd"
+    )
 
 
 class Adapter(BaseModel):
@@ -291,6 +295,25 @@ class HostInfo(BaseModel):
     hypervisor: str
     hypervisor_reachable: bool
     adapters: list[HostAdapter] = []
+    ip_sniffer: IpSnifferInfo | None = None
+
+
+class IpSnifferState(StrEnum):
+    NOT_INSTALLED = "not_installed"  # geen pipe: niet geïnstalleerd of gestopt
+    RUNNING = "running"
+    ERROR = "error"
+
+
+class IpSnifferInfo(BaseModel):
+    """Toestand van de optionele IP-sniffer-service (zie backend/README.md)."""
+
+    state: IpSnifferState
+    detail: str | None = None
+    active: bool = Field(
+        default=False, description="Luistert nu mee (alleen zolang er een VM draait)"
+    )
+    networks: list[str] = Field(default=[], description="VMnets die de service bewaakt")
+    sightings: int = 0
 
 
 class DhcpLease(BaseModel):

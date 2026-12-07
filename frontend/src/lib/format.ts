@@ -1,6 +1,15 @@
 // Pure hulpfuncties voor weergave: makkelijk te testen, geen Svelte nodig.
 
-import type { IpSource, Network, NetworkType, PowerAction, PowerState, VMSummary } from './types';
+import type {
+	IpInfo,
+	IpSnifferInfo,
+	IpSource,
+	Network,
+	NetworkType,
+	PowerAction,
+	PowerState,
+	VMSummary
+} from './types';
 
 // ---------- Power ----------
 
@@ -163,7 +172,8 @@ export const NETWORK_STYLE: Record<
 
 export function netmaskToPrefix(mask: string): number | null {
 	const parts = mask.split('.').map(Number);
-	if (parts.length !== 4 || parts.some((p) => !Number.isInteger(p) || p < 0 || p > 255)) return null;
+	if (parts.length !== 4 || parts.some((p) => !Number.isInteger(p) || p < 0 || p > 255))
+		return null;
 	const bits = parts.map((p) => p.toString(2).padStart(8, '0')).join('');
 	if (!/^1*0*$/.test(bits)) return null; // geen geldig masker
 	return bits.indexOf('0') === -1 ? 32 : bits.indexOf('0');
@@ -180,7 +190,8 @@ export function internetLabel(net: Pick<Network, 'type' | 'internet'>): {
 	text: string;
 	color: string;
 } {
-	if (net.type === 'bridged') return { text: 'Internet: ja, en zichtbaar op je LAN', color: '#9d174d' };
+	if (net.type === 'bridged')
+		return { text: 'Internet: ja, en zichtbaar op je LAN', color: '#9d174d' };
 	if (net.internet) return { text: 'Internet: ja (uitgaand)', color: '#15803d' };
 	return { text: 'Internet: nee (direct)', color: '#b91c1c' };
 }
@@ -189,8 +200,42 @@ export const IP_SOURCE_LABEL: Record<IpSource, string> = {
 	tools: 'via VMware Tools',
 	dhcp_lease: 'uit DHCP-lease',
 	mactoip: 'vaste DHCP-koppeling',
+	seen: 'gezien op het netwerk',
 	unknown: 'onbekend'
 };
+
+/** "net nu", "5 min geleden", "2 u geleden" of een datum. */
+export function timeAgo(iso: string, now: Date = new Date()): string {
+	const then = new Date(iso);
+	const minutes = Math.floor((now.getTime() - then.getTime()) / 60_000);
+	if (Number.isNaN(minutes)) return '';
+	if (minutes < 1) return 'net nu';
+	if (minutes < 60) return `${minutes} min geleden`;
+	if (minutes < 24 * 60) return `${Math.floor(minutes / 60)} u geleden`;
+	return then.toLocaleString('nl-BE', { dateStyle: 'short', timeStyle: 'short' });
+}
+
+/** Bron van een IP voor naast het adres, bv. "gezien op het netwerk · 3 min geleden". */
+export function ipSourceText(ip: IpInfo, now: Date = new Date()): string {
+	const label = IP_SOURCE_LABEL[ip.source];
+	return ip.source === 'seen' && ip.seen_at ? `${label} · ${timeAgo(ip.seen_at, now)}` : label;
+}
+
+/** Eén regel over de IP-sniffer-service voor de hostbalk; null = niets tonen. */
+export function snifferText(info: IpSnifferInfo | null | undefined): string | null {
+	if (!info) return null;
+	switch (info.state) {
+		case 'running': {
+			if (!info.active) return 'IP-sniffer wacht: geen VM aan';
+			const nets = info.networks.map((n) => n.replace('vmnet', 'VMnet')).join(', ');
+			return `IP-sniffer actief${nets ? ` op ${nets}` : ''} · ${info.sightings} waarneming${info.sightings === 1 ? '' : 'en'}`;
+		}
+		case 'error':
+			return `IP-sniffer: ${info.detail ?? 'fout'}`;
+		default:
+			return 'IP-sniffer niet geïnstalleerd (optioneel, zie README)';
+	}
+}
 
 /** Andere VM's op hetzelfde netwerk (alleen verbonden adapters). */
 export function sameNetworkVms(networks: Network[], networkId: string, vmId: string): string[] {

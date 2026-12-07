@@ -11,10 +11,12 @@ from __future__ import annotations
 
 import ipaddress
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+from app.hypervisor.vmware.registry import RegistryVmnet
 from app.hypervisor.vmware.vmx import parse_vmx
 from app.models import DhcpLease
 
@@ -161,9 +163,19 @@ def parse_lan_segment_names(preferences_text: str) -> dict[str, str]:
 class VMwareNetConfig:
     """Leest alle netwerkbestanden van één VMware-installatie."""
 
-    def __init__(self, data_dir: Path, user_dir: Path) -> None:
+    def __init__(
+        self,
+        data_dir: Path,
+        user_dir: Path,
+        registry: Callable[[], dict[str, RegistryVmnet]] | None = None,
+    ) -> None:
         self.data_dir = data_dir
         self.user_dir = user_dir
+        # Register-lezer apart meegeven: in tests geen echte pc-config binnenhalen.
+        self._registry = registry
+
+    def registry_vmnets(self) -> dict[str, RegistryVmnet]:
+        return self._registry() if self._registry else {}
 
     def dhcp_subnets(self) -> dict[str, DhcpSubnet]:
         text = read_text_safe(self.data_dir / "vmnetdhcp.conf")

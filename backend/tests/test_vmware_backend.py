@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 import httpx
 import pytest
@@ -327,3 +328,80 @@ async def test_console_target(backend, mock_vmrest, vm_dir) -> None:
 async def test_console_target_requires_vnc(backend, mock_vmrest) -> None:
     with pytest.raises(ActionNotAllowed, match="VNC staat niet aan"):
         await backend.console_target(KALI)
+
+
+async def test_registry_subnet_and_seen_ip(fixtures, mock_vmrest) -> None:
+    import ipaddress
+    from datetime import UTC, datetime
+
+    from app.hypervisor.vmware.registry import RegistryVmnet
+    from app.models import IpSnifferState
+    from app.services.ip_sniffer import IpSnifferClient
+
+    seen_at = datetime(2026, 12, 7, 12, 0, tzinfo=UTC)
+    payload = {
+        "version": 1,
+        "generated": seen_at.isoformat(),
+        "networks": {"vmnet2": {"subnet": "10.9.9.0/24", "running": True}},
+        "sightings": [
+            # Router, adapter 1 (vmnet2, geen DHCP, geen Tools)
+            {
+                "network": "vmnet2",
+                "mac": "00:0c:29:aa:00:02",
+                "ip": "10.9.9.1",
+                "via": "arp",
+                "first_seen": seen_at.isoformat(),
+                "last_seen": seen_at.isoformat(),
+            },
+            # Zelfde MAC op een ander netwerk: niet gebruiken
+            {
+                "network": "vmnet3",
+                "mac": "00:0c:29:aa:00:02",
+                "ip": "192.168.92.9",
+                "via": "ip",
+                "first_seen": seen_at.isoformat(),
+                "last_seen": seen_at.isoformat(),
+            },
+        ],
+    }
+    reg = {"vmnet2": RegistryVmnet("vmnet2", "lab", ipaddress.IPv4Network("10.9.9.0/24"))}
+    b = VMwareBackend(
+        VmrestClient(BASE, ("u", "p")),
+        VMwareNetConfig(fixtures, fixtures, lambda: reg),
+        sniffer=IpSnifferClient(lambda: json.dumps(payload).encode()),
+    )
+    try:
+        vm = await b.get_vm(ROUTER)
+        custom = vm.adapters[1]
+        assert (custom.ip.address, custom.ip.source, custom.ip.seen_at) == (
+            "10.9.9.1",
+            IpSource.SEEN,
+            seen_at,
+        )
+        nets = {n.id: n for n in await b.list_networks()}
+        assert (nets["vmnet2"].subnet, nets["vmnet2"].netmask) == ("10.9.9.0", "255.255.255.0")
+        host = await b.get_host_info()
+        assert host.ip_sniffer is not None
+        assert host.ip_sniffer.state == IpSnifferState.RUNNING
+        assert (host.ip_sniffer.networks, host.ip_sniffer.sightings) == (["vmnet2"], 2)
+        assert host.ip_sniffer.active  # oude payload zonder "active": telt als actief
+    finally:
+        await b.close()
+
+
+async def test_without_sniffer_service(fixtures, mock_vmrest) -> None:
+    from app.models import IpSnifferState
+    from app.services.ip_sniffer import IpSnifferClient
+
+    b = VMwareBackend(
+        VmrestClient(BASE, ("u", "p")),
+        VMwareNetConfig(fixtures, fixtures),
+        sniffer=IpSnifferClient(lambda: None),
+    )
+    try:
+        assert (await b.get_vm(ROUTER)).adapters[1].ip.source == IpSource.UNKNOWN
+        host = await b.get_host_info()
+        assert host.ip_sniffer is not None
+        assert host.ip_sniffer.state == IpSnifferState.NOT_INSTALLED
+    finally:
+        await b.close()

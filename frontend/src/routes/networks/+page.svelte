@@ -1,7 +1,15 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { api, ApiError } from '#lib/api.ts';
-	import { internetLabel, NETWORK_STYLE, POWER_COLOR, POWER_LABEL, subnetLabel } from '#lib/format.ts';
+	import {
+		internetLabel,
+		ipSourceText,
+		NETWORK_STYLE,
+		POWER_COLOR,
+		POWER_LABEL,
+		snifferText,
+		subnetLabel
+	} from '#lib/format.ts';
 	import type { HostInfo, Network } from '#lib/types.ts';
 	import { resolve } from '$app/paths';
 
@@ -11,6 +19,7 @@
 	let loaded = $state(false);
 	let showDisconnected = $state(false);
 
+	const sniffer = $derived(snifferText(host?.ip_sniffer));
 	const physical = $derived(
 		host?.adapters.filter((a) => !a.is_virtual && a.is_up && a.ipv4.length > 0) ?? []
 	);
@@ -70,6 +79,7 @@
 				{/if}
 			</span>
 			<span class="spacer"></span>
+			{#if sniffer}<span class="muted small" class:warn={host?.ip_sniffer?.state === 'error'}>{sniffer}</span>{/if}
 			<span class="muted small">↓ NAT en Bridged gaan via deze adapter naar buiten</span>
 		</div>
 
@@ -118,7 +128,12 @@
 									<span class="visually-hidden">{POWER_LABEL[m.power_state]}:</span>
 									<a href={resolve('/machines/[id]', { id: m.vm_id })}>{m.vm_name}</a>
 									<span class="eth">eth{m.adapter_index}</span>
-									<span class="mono ip" title={m.ip.detail ?? ''}>
+									<span
+										class="mono ip"
+										title={m.ip.address
+											? [ipSourceText(m.ip), m.ip.detail].filter(Boolean).join(' — ')
+											: (m.ip.detail ?? '')}
+									>
 										{m.connected ? (m.ip.address ?? '—') : 'niet verbonden'}
 									</span>
 								</li>
@@ -271,6 +286,9 @@
 		font-size: 12px;
 		color: var(--text-2);
 		white-space: nowrap;
+	}
+	.warn {
+		color: #b45309;
 	}
 	.muted {
 		color: var(--muted);

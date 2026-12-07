@@ -53,7 +53,8 @@ from app.models import (
 )
 from app.services.console import generate_vnc_password, pick_vnc_port
 from app.services.host import host_adapters, host_basics
-from app.services.ip_resolver import IpResolver, normalize_mac
+from app.services.ip_resolver import IpResolver, SeenIp, normalize_mac
+from app.services.ip_sniffer import IpSnifferClient
 from app.services.network_map import NetworkDef, build_networks
 from app.services.power import check_transition
 
@@ -155,9 +156,11 @@ class VMwareBackend(HypervisorBackend):
         netconfig: VMwareNetConfig,
         vmrun: Vmrun | None = None,
         vmnet_cache_seconds: float = 30.0,
+        sniffer: IpSnifferClient | None = None,
     ) -> None:
         self.vmrest = vmrest
         self.netconfig = netconfig
+        self.sniffer = sniffer  # optionele IP-sniffer-service (alleen lezen)
         self.vmrun = vmrun
         self._action_locks: dict[str, asyncio.Lock] = {}
         # vmrest GET /vmnet duurt ~2,3 s (gemeten met vmrest 1.3.1) en verandert zelden.
@@ -285,6 +288,19 @@ class VMwareBackend(HypervisorBackend):
             d.subnet = d.subnet or sub.subnet
             d.netmask = d.netmask or sub.netmask
             d.dhcp = True
+        # Register (Virtual Network Editor): subnet van elk VMnet, ook zonder DHCP of
+        # host-adapter. Onbekende VMnets alleen tonen als er een VM aan hangt.
+        for vmnet, reg in self.netconfig.registry_vmnets().items():
+            if reg.subnet is None or vmnet == "vmnet0":
+                continue
+            d = defs.get(vmnet)
+            if d is None:
+                d = defs[vmnet] = NetworkDef(
+                    id=vmnet, name=_vmnet_label(vmnet), type=NetworkType.CUSTOM, optional=True
+                )
+            if not d.subnet:
+                d.subnet = str(reg.subnet.network_address)
+                d.netmask = str(reg.subnet.netmask)
         if nat and nat.device in defs:
             d = defs[nat.device]
             d.type = NetworkType.NAT
@@ -307,8 +323,19 @@ class VMwareBackend(HypervisorBackend):
             defs=defs,
             nat=nat,
             lan_names=self.netconfig.lan_segment_names(),
-            resolver=IpResolver(leases=self.netconfig.leases(), mac_to_ip=mac_to_ip),
+            resolver=IpResolver(
+                leases=self.netconfig.leases(), mac_to_ip=mac_to_ip, seen=await self._seen_ips()
+            ),
         )
+
+    async def _seen_ips(self) -> list[SeenIp]:
+        if self.sniffer is None:
+            return []
+        reading = await self.sniffer.read()
+        return [
+            SeenIp(network=s.network, mac=s.mac, ip=s.ip, last_seen=s.last_seen)
+            for s in reading.sightings()
+        ]
 
     @staticmethod
     def _def_from_vmrest(v: VmrestVmnet, nat: NatConfig | None) -> NetworkDef:
@@ -350,7 +377,7 @@ class VMwareBackend(HypervisorBackend):
                     connected_at_power_on=a.start_connected,
                     device=a.device,
                     label=None if a.connection_type == "pvn" else a.label,
-                    ip=ctx.resolver.resolve(a.mac, tools_ips, ctx.subnet_of(net_id)),
+                    ip=ctx.resolver.resolve(a.mac, tools_ips, ctx.subnet_of(net_id), net_id),
                 )
             )
         return VMDetail(
@@ -804,6 +831,7 @@ class VMwareBackend(HypervisorBackend):
             hypervisor=self.name,
             hypervisor_reachable=reachable,
             adapters=adapters,
+            ip_sniffer=(await self.sniffer.read()).info() if self.sniffer else None,
         )
 
 

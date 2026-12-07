@@ -42,6 +42,7 @@ def test_get_vm(client: TestClient) -> None:
         "address": "192.168.92.137",
         "source": "dhcp_lease",
         "detail": None,
+        "seen_at": None,
     }
 
 

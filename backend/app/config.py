@@ -58,6 +58,8 @@ class Settings(BaseSettings):
     vmrun_timeout: float = 120.0
     # Live status: hoe vaak de backend de VM-status ophaalt (alleen als er iemand kijkt).
     status_interval: float = Field(default=3.0, ge=0.5)
+    # IPs lezen van de optionele IP-sniffer-service (named pipe). Uit = nooit proberen.
+    ip_sniffer: bool = True
 
     # Beveiliging van de lokale API
     api_token: SecretStr | None = None

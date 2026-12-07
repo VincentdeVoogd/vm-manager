@@ -145,6 +145,62 @@ naam van de VM hebt ingetypt.
 De frontend heeft een **command palette** (Ctrl+K): VM openen, power-acties ("start kali"),
 Netwerkkaart. In de VM-console gaat Ctrl+K naar de VM, niet naar de palette.
 
+## IP-sniffer (optioneel): IP's zonder VMware Tools
+
+Zonder Tools kent VMware het IP van een VM alleen als VMware's eigen DHCP het uitdeelde.
+Een statisch IP (bv. pfSense op een intern VMnet) blijft dan "onbekend". De **IP-sniffer** is
+een kleine Windows-service die met VMware's eigen `vnetsniffer.exe` passief meeluistert op
+de VMnets en onthoudt welk MAC-adres welk IP gebruikt. In de UI: bron *gezien op het
+netwerk · 3 min geleden*. Komt na Tools, DHCP-lease en mactoip; wint alleen van een
+**verlopen** lease als hij daarna een ander IP zag.
+
+`vnetsniffer` werkt alleen als administrator. Daarom draait niet de backend als admin, maar
+een aparte service die zo weinig mogelijk kan:
+
+| Maatregel | Waarom |
+|---|---|
+| Alleen VMnets waar een **draaiende VM** met een verbonden adapter aan hangt, en die in het register (HKLM) staan | geen VM aan = geen vnetsniffer; neemt niets aan van de backend |
+| `vnetsniffer.exe` alleen uit de Workstation-map in Program Files | de service start nooit een programma dat een gebruiker kan vervangen |
+| Eigen bestanden in `C:\Program Files\VM Manager\ipsniffer` (installer controleert de rechten) | idem, voor de service zelf |
+| Alleen MAC-adressen van VMware (00:0c:29, 00:50:56, …) | je thuistoestellen op bridged worden niet bewaard |
+| Alleen MAC, IP, tijdstip; nooit pakketinhoud; max. 1024 regels, 1 u bewaard | dataminimalisatie; geen geheugen-DoS via valse ARP |
+| IP uit een IP-pakket alleen als het in het subnet van dat VMnet ligt; ARP altijd | verkeer van buitenaf draagt het MAC van de router |
+| Pipe `\\.\pipe\vm-manager-ipsniffer`: SYSTEM alles, één gebruiker alleen lezen, geen netwerkclients | geen andere gebruikers, niet via SMB |
+| Pipe is alleen-uitgaand: de service leest niets van de client | geen opdrachten = geen aanvalsoppervlak |
+| `FILE_FLAG_FIRST_PIPE_INSTANCE` + backend controleert het exe achter de pipe | een ander programma kan zich niet als service voordoen |
+| `sc privs`: alleen SeChangeNotify + SeCreateGlobal | minder schade als er toch iets misgaat |
+| vnetsniffer op lagere prioriteit | drukke downloads in een VM vertragen je pc minder |
+| Welke VM's draaien: elke 10 s de `vmware-vmx.exe`-processen (alleen het echte uit Program Files); hun `.vmx` (laatste argument) lezen: max. 1 MB, alleen `ethernetN.present/startConnected/connectionType/vnet` | een `.vmx` kan de gebruiker wijzigen: die kan de service zo hooguit laten luisteren op een bestaand VMnet. Versleutelde VM's en LAN segments: overgeslagen |
+| vnetsniffer in een onzichtbare console (ConPTY via `pywinpty`) | via een gewone pipe buffert vnetsniffer in blokken: op een stil VMnet kwam een ping minutenlang niet door |
+| `winpty.PTY` i.p.v. `winpty.PtyProcess` | `PtyProcess` opent intern een TCP-socket op 127.0.0.1 en aanvaardt de eerste verbinding: een ander lokaal programma zou er valse regels in kunnen schuiven |
+
+Installeren (eenmalig; bouwen als gewone gebruiker, installeren als administrator):
+
+```powershell
+cd backend
+.\ipsniffer\build.ps1                 # → dist\vmm-ipsniffer\
+# in een PowerShell "Als administrator uitvoeren":
+.\ipsniffer\install-ipsniffer.ps1     # pipe leesbaar voor de aangemelde gebruiker
+.\ipsniffer\uninstall-ipsniffer.ps1   # weer weg
+```
+
+Werkt het niet met beperkte privileges, installeer dan met `-NoPrivilegeLimit`. Fouten:
+Logboeken → Windows-logboeken → Toepassing (bron `VMManagerIpSniffer`). Toestand bekijken
+als gewone gebruiker:
+
+```powershell
+uv run python -c "from app.services.ip_sniffer import read_pipe; print(read_pipe())"
+```
+
+`GET /api/host` geeft `ip_sniffer` (`not_installed`, `running` of `error`, plus `active`: luistert nu mee). Zonder service
+werkt alles gewoon, zonder deze bron. Uitzetten in de backend: `VMM_IP_SNIFFER=false`.
+Niet ondersteund: LAN segments (hun id staat in je gebruikersprofiel, niet in HKLM) en VM's
+met een zelfgekozen MAC buiten de VMware-reeksen.
+
+De backend leest daarnaast de subnets uit het register
+(`HKLM\SOFTWARE\VMware, Inc.\VMnetLib\VMnetConfig`): ook VMnets zonder DHCP of host-adapter
+(die vmrest niet kent) krijgen zo een subnet.
+
 ## Testen
 
 ```powershell

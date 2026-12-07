@@ -37,8 +37,10 @@ def build_backend(settings: Settings) -> HypervisorBackend:
 
     from app.hypervisor.vmware.backend import VMwareBackend
     from app.hypervisor.vmware.netconfig import VMwareNetConfig
+    from app.hypervisor.vmware.registry import read_vmnets
     from app.hypervisor.vmware.vmrest import VmrestClient
     from app.hypervisor.vmware.vmrun import Vmrun
+    from app.services.ip_sniffer import IpSnifferClient
 
     credentials = settings.vmrest_credentials()
     if credentials is None:
@@ -49,8 +51,9 @@ def build_backend(settings: Settings) -> HypervisorBackend:
         )
     return VMwareBackend(
         VmrestClient(settings.vmrest_url, credentials, timeout=settings.vmrest_timeout),
-        VMwareNetConfig(settings.vmware_data_dir, settings.vmware_user_dir),
+        VMwareNetConfig(settings.vmware_data_dir, settings.vmware_user_dir, read_vmnets),
         Vmrun(settings.vmrun_path, timeout=settings.vmrun_timeout),
+        sniffer=IpSnifferClient() if settings.ip_sniffer else None,
     )
 
 

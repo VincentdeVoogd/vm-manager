@@ -3,12 +3,14 @@
 export type PowerState = 'on' | 'off' | 'suspended' | 'paused' | 'unknown';
 export type PowerAction = 'start' | 'shutdown' | 'poweroff' | 'suspend' | 'pause' | 'resume';
 export type NetworkType = 'bridged' | 'nat' | 'hostonly' | 'custom' | 'lansegment';
-export type IpSource = 'tools' | 'dhcp_lease' | 'mactoip' | 'unknown';
+export type IpSource = 'tools' | 'dhcp_lease' | 'mactoip' | 'seen' | 'unknown';
 
 export interface IpInfo {
 	address: string | null;
 	source: IpSource;
 	detail: string | null;
+	/** Bij bron 'seen': wanneer de IP-sniffer dit IP het laatst zag (ISO 8601) */
+	seen_at?: string | null;
 }
 
 export interface Adapter {
@@ -100,6 +102,17 @@ export interface HostInfo {
 	hypervisor: string;
 	hypervisor_reachable: boolean;
 	adapters: HostAdapter[];
+	ip_sniffer?: IpSnifferInfo | null;
+}
+
+export interface IpSnifferInfo {
+	state: 'not_installed' | 'running' | 'error';
+	detail: string | null;
+	/** Luistert nu mee (alleen zolang er een VM draait) */
+	active: boolean;
+	/** VMnets die de service bewaakt */
+	networks: string[];
+	sightings: number;
 }
 
 export interface Snapshot {
