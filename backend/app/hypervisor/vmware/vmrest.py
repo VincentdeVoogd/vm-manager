@@ -7,6 +7,7 @@ rechtstreeks naar de frontend. Controleer velden tegen de API Explorer van je ve
 
 from __future__ import annotations
 
+import json
 import logging
 
 import httpx
@@ -89,6 +90,7 @@ class VmrestError(HypervisorError):
 
 # vmrest-code voor "The virtual machine is encrypted, please provide password for it."
 VMREST_CODE_ENCRYPTED = 110
+VMREST_CODE_ALREADY_REGISTERED = 147  # "VM already added" (gemeten, vmrest 1.3.1)
 
 
 class VmrestClient:
@@ -182,3 +184,14 @@ class VmrestClient:
             "PUT", f"/vms/{vm_id}/power", vm_id=vm_id, content=operation, timeout=180.0
         )
         return VmrestPower.model_validate(data)
+
+    async def register_vm(self, name: str, vmx: str) -> None:
+        """POST /vms/registration: VM toevoegen aan de bibliotheek van Workstation (en dus
+        aan GET /vms). Staat hij er al in (code 147), dan is dat ook goed."""
+        try:
+            await self._request(
+                "POST", "/vms/registration", content=json.dumps({"name": name, "path": vmx})
+            )
+        except VmrestError as exc:
+            if exc.code != VMREST_CODE_ALREADY_REGISTERED:
+                raise

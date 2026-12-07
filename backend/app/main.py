@@ -21,7 +21,7 @@ from app.hypervisor.base import (
     SnapshotNotFound,
     VMNotFound,
 )
-from app.routers import console, host, networks, snapshots, vms
+from app.routers import clones, console, host, networks, snapshots, vms
 from app.security import require_token
 from app.services.console import TicketStore
 
@@ -127,6 +127,7 @@ def create_app(
     api.include_router(host.router)
     api.include_router(console.router)
     api.include_router(snapshots.router)
+    api.include_router(clones.router)
     app.include_router(api)
     app.include_router(console.ws_router)  # eigen controle: ticket + Origin
     return app

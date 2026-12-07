@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { api, ApiError } from '#lib/api.ts';
+	import CloneDialog from '#lib/components/CloneDialog.svelte';
 	import Console from '#lib/components/Console.svelte';
 	import Snapshots from '#lib/components/Snapshots.svelte';
 	import {
@@ -16,6 +17,7 @@
 	} from '#lib/format.ts';
 	import { vmStore } from '#lib/state.svelte.ts';
 	import type { Network, VMDetail } from '#lib/types.ts';
+	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 
@@ -24,6 +26,7 @@
 	let loadError = $state<string | null>(null);
 	let actionError = $state<string | null>(null);
 	let busy = $state<string | null>(null);
+	let cloning = $state(false);
 	let loadSeq = 0;
 
 	const id = $derived(page.params.id ?? '');
@@ -67,6 +70,34 @@
 		}
 	}
 
+	async function cloneCreated(clone: VMDetail) {
+		await vmStore.refresh(); // nieuwe VM in de zijbalk
+		await goto(resolve('/machines/[id]', { id: clone.id }));
+	}
+
+	async function toggleTemplate() {
+		if (!vm || busy) return;
+		const on = !vm.is_template;
+		const msg = on
+			? `"${vm.name}" als template markeren?\n\n` +
+				'In template-modus beschermt VMware Workstation de VM en zijn snapshots tegen ' +
+				'verwijderen, zodat gekoppelde klonen blijven werken. ' +
+				'De .vmx wordt aangepast (met backup).'
+			: `Template-modus van "${vm.name}" uitzetten? De .vmx wordt aangepast (met backup).`;
+		if (!window.confirm(msg)) return;
+		busy = on ? 'Template-modus aanzetten…' : 'Template-modus uitzetten…';
+		actionError = null;
+		try {
+			const detail = await api.setTemplate(vm.id, on);
+			vm = detail;
+			vmStore.update(detail);
+		} catch (e) {
+			actionError = e instanceof ApiError ? e.message : String(e);
+		} finally {
+			busy = null;
+		}
+	}
+
 	function toolsLabel(v: VMDetail): string {
 		if (v.encrypted) return 'onbekend (versleutelde VM)';
 		if (v.tools_running == null)
@@ -85,7 +116,10 @@
 	<div class="page">
 		<div class="head">
 			<div class="title">
-				<h1>{vm.name}</h1>
+				<h1>
+					{vm.name}
+					{#if vm.is_template}<span class="badge">Template</span>{/if}
+				</h1>
 				<div class="sub">
 					<span class="dot" style:background={POWER_COLOR[vm.power_state].dot}></span>
 					<span style:color={POWER_COLOR[vm.power_state].text} class="state"
@@ -93,11 +127,29 @@
 					>
 					· {vmSubtitle(vm)}
 				</div>
+				{#if vm.linked_clone_of}
+					<div class="sub">Gekoppelde kloon van <strong>{vm.linked_clone_of}</strong></div>
+				{/if}
 			</div>
 			<div class="actions" role="group" aria-label="Acties">
 				{#each actionsFor(vm.power_state) as b (b.label)}
 					<button class="btn {b.variant}" disabled={busy !== null} onclick={() => run(b)}>{b.label}</button>
 				{/each}
+			</div>
+			<div class="actions" role="group" aria-label="Beheer">
+				<button
+					class="btn"
+					disabled={busy !== null || vm.encrypted}
+					title={vm.encrypted ? 'Versleutelde VM: kloon hem in VMware Workstation' : undefined}
+					onclick={() => (cloning = true)}>Klonen…</button
+				>
+				<button
+					class="btn"
+					disabled={busy !== null || vm.encrypted || vm.power_state !== 'off'}
+					title={vm.power_state !== 'off' ? 'Alleen als de VM uit staat' : undefined}
+					aria-pressed={vm.is_template}
+					onclick={toggleTemplate}>{vm.is_template ? 'Geen template meer' : 'Maak template'}</button
+				>
 			</div>
 		</div>
 
@@ -113,6 +165,15 @@
 				niet leesbaar en acties kunnen het VM-wachtwoord vragen. Beheer hem dan in VMware Workstation
 				zelf.
 			</div>
+		{/if}
+
+		{#if cloning}
+			<CloneDialog
+				{vm}
+				existingNames={vmStore.vms.map((v) => v.name)}
+				onCreated={cloneCreated}
+				onClose={() => (cloning = false)}
+			/>
 		{/if}
 
 		<div class="columns">
@@ -193,6 +254,19 @@
 	}
 	h1 {
 		font-size: 22px;
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		flex-wrap: wrap;
+	}
+	.badge {
+		font-size: 11px;
+		font-weight: 600;
+		letter-spacing: 0.02em;
+		color: #6d28d9;
+		background: #f3e8ff;
+		border-radius: 999px;
+		padding: 2px 8px;
 	}
 	.sub {
 		display: flex;

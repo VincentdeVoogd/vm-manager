@@ -177,13 +177,26 @@
 							<span class="name">{s.name}</span>
 							{#if s.is_current}<span class="here">Je bent hier</span>{/if}
 						</div>
-						<div class="meta">{formatSnapshotDate(s.created)}</div>
+						<div class="meta">
+							{formatSnapshotDate(s.created)}{s.with_memory ? ' · met geheugen (VM stond aan)' : ''}
+						</div>
 						{#if s.description}<div class="desc">{s.description}</div>{/if}
+						{#if s.used_by_clones.length}
+							<div class="clones" id="snap-clones-{s.id}">
+								Gebruikt door gekoppelde kloon: {s.used_by_clones.join(', ')}
+							</div>
+						{/if}
 						<div class="node-actions">
 							{#if s.actionable}
 								<button class="link" {disabled} onclick={() => revert(s)}>Terugzetten</button>
-								<button class="link danger" {disabled} onclick={() => remove(s, childCount)}
-									>Verwijderen</button
+								<button
+									class="link danger"
+									disabled={disabled || s.used_by_clones.length > 0}
+									title={s.used_by_clones.length
+										? 'Nodig voor gekoppelde klonen: verwijder eerst die klonen'
+										: undefined}
+									aria-describedby={s.used_by_clones.length ? `snap-clones-${s.id}` : undefined}
+									onclick={() => remove(s, childCount)}>Verwijderen</button
 								>
 							{:else}
 								<span class="muted small">Niet te beheren hier: '/' in de naam (hernoem in VMware)</span>
@@ -326,6 +339,10 @@
 	.desc {
 		font-size: 12px;
 		color: var(--muted);
+	}
+	.clones {
+		font-size: 12px;
+		color: #6d28d9;
 	}
 	.node-actions {
 		display: flex;

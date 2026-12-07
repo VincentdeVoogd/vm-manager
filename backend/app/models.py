@@ -79,6 +79,9 @@ class VMSummary(BaseModel):
         default=False,
         description="Versleutelde VM (bv. door vTPM): vmrest en de .vmx geven dan weinig prijs",
     )
+    is_template: bool = Field(
+        default=False, description="Template-modus van Workstation (templateVM in de .vmx)"
+    )
 
 
 class ConsoleInfo(BaseModel):
@@ -117,6 +120,9 @@ class VMDetail(VMSummary):
     )
     adapters: list[Adapter] = []
     console: ConsoleInfo = ConsoleInfo(enabled=False)
+    linked_clone_of: str | None = Field(
+        default=None, description="Naam van de VM waarvan dit een gekoppelde kloon is"
+    )
 
 
 SNAPSHOT_ID_PATTERN = r"^[0-9]{1,10}$"
@@ -133,6 +139,10 @@ class Snapshot(BaseModel):
         default=True,
         description="False als vmrun deze snapshot niet eenduidig kan aanspreken "
         "(bv. een '/' in de naam van deze snapshot of een ouder)",
+    )
+    with_memory: bool = Field(default=False, description="Genomen terwijl de VM aanstond")
+    used_by_clones: list[str] = Field(
+        default=[], description="Namen van gekoppelde klonen die deze snapshot nodig hebben"
     )
 
 
@@ -176,6 +186,50 @@ class SnapshotCreate(BaseModel):
 
 class SnapshotRevert(BaseModel):
     # Terugzetten gooit de huidige toestand weg: expliciet bevestigen.
+    confirm: bool
+
+
+class CloneType(StrEnum):
+    LINKED = "linked"  # deelt de schijf met de snapshot van het origineel: snel en klein
+    FULL = "full"  # volledige, onafhankelijke kopie
+
+
+# Namen die Windows niet als map- of bestandsnaam toelaat.
+_RESERVED_NAMES = {"con", "prn", "aux", "nul"} | {
+    f"{d}{n}" for d in ("com", "lpt") for n in range(1, 10)
+}
+_FORBIDDEN_NAME_CHARS = '<>:"/\\|?*'
+
+
+class CloneRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=64, description="Naam = ook mapnaam van de kloon")
+    type: CloneType = CloneType.LINKED
+    snapshot_id: str | None = Field(
+        default=None,
+        pattern=SNAPSHOT_ID_PATTERN,
+        description="Kloon van deze snapshot. Verplicht bij 'linked'; zonder snapshot kloont "
+        "'full' de huidige toestand (VM moet dan uit staan).",
+    )
+
+    @field_validator("name")
+    @classmethod
+    def _valid_name(cls, value: str) -> str:
+        # De naam wordt een map en een bestandsnaam: alleen wat Windows overal toelaat,
+        # en nooit iets dat een pad kan worden ("..", backslash, "/").
+        if value != value.strip() or value.endswith("."):
+            raise ValueError("geen spaties aan begin/einde en geen punt op het einde")
+        if any(c in _FORBIDDEN_NAME_CHARS for c in value) or not value.isprintable():
+            raise ValueError(f"deze tekens zijn niet toegestaan: {' '.join(_FORBIDDEN_NAME_CHARS)}")
+        if value.startswith(("-", ".")):
+            raise ValueError("mag niet met '-' of '.' beginnen")
+        if value.split(".")[0].lower() in _RESERVED_NAMES:
+            raise ValueError("gereserveerde naam in Windows")
+        return value
+
+
+class TemplateRequest(BaseModel):
+    template: bool
+    # Wijzigt de .vmx (met backup): expliciet bevestigen.
     confirm: bool
 
 

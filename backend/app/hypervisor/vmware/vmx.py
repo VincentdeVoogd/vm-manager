@@ -94,6 +94,11 @@ def guest_info(vmx: dict[str, str]) -> tuple[str | None, str | None, int | None,
     return vmx.get("displayname"), vmx.get("guestos"), as_int("numvcpus"), as_int("memsize")
 
 
+def is_template(vmx: dict[str, str]) -> bool:
+    """Template-modus van Workstation (VM Settings → Options → Advanced)."""
+    return _is_true(vmx.get("templatevm"))
+
+
 # ---------- Schrijven ----------
 
 _KEY_RE = re.compile(r"^[A-Za-z0-9_.:]+$")

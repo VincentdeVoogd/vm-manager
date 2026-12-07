@@ -11,6 +11,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
 from app.models import (
+    CloneType,
     ConsoleInfo,
     HostInfo,
     Network,
@@ -108,6 +109,17 @@ class HypervisorBackend(ABC):
     ) -> SnapshotList:
         """Snapshot verwijderen. Zonder with_children blijven onderliggende snapshots
         bestaan (VMware voegt de schijfwijzigingen samen)."""
+
+    @abstractmethod
+    async def clone_vm(
+        self, vm_id: str, name: str, clone_type: CloneType, snapshot_id: str | None
+    ) -> VMDetail:
+        """Kloon maken (gekoppeld vanaf een snapshot, of volledig) en registreren.
+        De kloon krijgt een eigen VNC-poort en -wachtwoord als de console aan stond."""
+
+    @abstractmethod
+    async def set_template(self, vm_id: str, template: bool) -> VMDetail:
+        """Template-modus aan/uit (alleen als de VM uit staat; schrijft de .vmx met backup)."""
 
     @abstractmethod
     async def list_networks(self) -> list[Network]: ...

@@ -18,7 +18,8 @@ const vm = (name: string, power_state: PowerState): VMSummary => ({
 	guest_os: null,
 	cpus: 1,
 	memory_mb: 1024,
-	encrypted: false
+	encrypted: false,
+	is_template: false
 });
 
 describe('actionsFor', () => {

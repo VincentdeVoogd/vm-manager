@@ -86,6 +86,32 @@ het Workstation-venster (via vmrun).
   Een fout op de achtergrond komt één keer mee als `background_error`.
 - Versleutelde VM's: `supported: false` (vmrun vraagt dan het VM-wachtwoord).
 
+## Klonen en templates (mijlpaal 6)
+
+| Endpoint | Inhoud |
+|---|---|
+| `POST /api/vms/{id}/clone` | body `{"name": "...", "type": "linked"\|"full", "snapshot_id": "1"}` → 201 + nieuwe VM |
+| `PUT /api/vms/{id}/template` | body `{"template": true, "confirm": true}` → template-modus aan/uit |
+
+- Via `vmrun clone`; de kloon komt naast het origineel: `<VM-map>/<naam>/<naam>.vmx`.
+  De naam wordt dus een mapnaam: geen `\ / : * ? " < > |`, geen `..`, geen gereserveerde
+  Windows-namen (CON, NUL, COM1…), en de map mag nog niet bestaan.
+- **Gekoppeld** (linked): heeft een snapshot nodig, duurt < 1 s en neemt weinig plaats (deelt de
+  schijf van die snapshot). Die snapshot kan daarna niet meer verwijderd worden zolang de kloon
+  bestaat; de backend weigert dat (409) en toont `used_by_clones` per snapshot.
+  Verwijder je een kloon, dan laat VMware de link in de `.vmsd` van het origineel staan; de
+  backend negeert links naar `.vmx`-bestanden die niet meer bestaan.
+  **Volledig** (full): onafhankelijke kopie; zonder snapshot moet de VM uit staan. Kan bij grote
+  schijven lang duren (het request wacht tot vmrun klaar is).
+- vmrun kopieert de `.vmx`, dus ook VNC-poort en -wachtwoord. Daarom krijgt de kloon meteen een
+  eigen poort, een nieuw wachtwoord en `RemoteDisplay.vnc.ip = "127.0.0.1"`. Template-modus
+  wordt niet overgenomen.
+- vmrun maakt `uuid.bios` leeg; bij de eerste start geeft VMware de kloon zelf een nieuwe UUID en
+  een nieuw MAC-adres, zonder vraag (gemeten, WS 26.0.1).
+- Registreren via vmrest `POST /vms/registration`; code 147 ("already added") is goed, want
+  vmrun zet de kloon meestal zelf al in de bibliotheek.
+- Template-modus (`templateVM = "TRUE"` in de `.vmx`): alleen als de VM uit staat, met backup.
+
 ## Testen
 
 ```powershell

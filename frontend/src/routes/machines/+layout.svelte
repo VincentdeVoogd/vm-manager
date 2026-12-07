@@ -51,6 +51,7 @@
 											><rect x="5" y="11" width="14" height="10" rx="2"></rect><path d="M8 11V7a4 4 0 0 1 8 0v4"></path></svg
 										>
 									{/if}
+									{#if vm.is_template}<span class="tpl">template</span>{/if}
 									<span class="state" style:color={POWER_COLOR[vm.power_state].text}
 										>{POWER_LABEL[vm.power_state]}</span
 									>
@@ -202,5 +203,14 @@
 			border-right: 0;
 			border-bottom: 1px solid var(--border);
 		}
+	}
+	.tpl {
+		font-size: 10px;
+		font-weight: 600;
+		color: #6d28d9;
+		background: #f3e8ff;
+		border-radius: 999px;
+		padding: 0 6px;
+		flex-shrink: 0;
 	}
 </style>

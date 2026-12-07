@@ -14,6 +14,7 @@ from app.hypervisor.base import (
 )
 from app.models import (
     Adapter,
+    CloneType,
     ConsoleInfo,
     HostAdapter,
     HostInfo,
@@ -149,6 +150,7 @@ class FakeBackend(HypervisorBackend):
             vm_id: ([], None) for vm_id in self._vms
         }
         self._next_snapshot_id = 1
+        self._next_clone_id = 1
         if "FAKEKALI00001" in self._vms:
             self._add_snapshot("FAKEKALI00001", "Schone installatie", datetime(2026, 11, 2, 9, 30))
             self._add_snapshot("FAKEKALI00001", "Tools + updates", datetime(2026, 11, 20, 14, 5))
@@ -262,6 +264,10 @@ class FakeBackend(HypervisorBackend):
                 new = {s.id for s in snaps if s.parent_id in doomed} - doomed
                 doomed |= new
                 changed = bool(new)
+        if clones := sorted({c for s in snaps if s.id in doomed for c in s.used_by_clones}):
+            raise ActionNotAllowed(
+                f"Deze snapshot is nodig voor gekoppelde klonen ({', '.join(clones)})"
+            )
         kept = [
             s.model_copy(update={"parent_id": target.parent_id})
             if s.parent_id == snapshot_id
@@ -273,6 +279,64 @@ class FakeBackend(HypervisorBackend):
             current = target.parent_id
         self._snapshots[vm_id] = (kept, current)
         return self._snapshot_list(vm_id)
+
+    # ---------- klonen en templates ----------
+
+    async def clone_vm(
+        self, vm_id: str, name: str, clone_type: CloneType, snapshot_id: str | None
+    ) -> VMDetail:
+        source = self._vm(vm_id)
+        snapshot = self._find_snapshot(vm_id, snapshot_id) if snapshot_id else None
+        if clone_type == CloneType.LINKED and snapshot is None:
+            raise ActionNotAllowed("Een gekoppelde kloon heeft een snapshot nodig")
+        if snapshot is None and source.power_state != PowerState.OFF:
+            raise ActionNotAllowed("Zet de VM eerst uit, of kies een snapshot om van te klonen")
+        if any(v.name.lower() == name.lower() for v in self._vms.values()):
+            raise ActionNotAllowed(f"Er bestaat al een VM met de naam '{name}'")
+
+        new_id = f"FAKECLONE{self._next_clone_id:04d}"
+        self._next_clone_id += 1
+        used = {v.console.port for v in self._vms.values() if v.console.enabled}
+        console = source.console.model_copy()
+        if console.enabled:
+            port = next(p for p in range(5901, 6000) if p not in used)
+            console = ConsoleInfo(enabled=True, port=port, local_only=True, password_known=True)
+        clone = source.model_copy(
+            deep=True,
+            update={
+                "id": new_id,
+                "name": name,
+                "power_state": PowerState.OFF,
+                "tools_running": None,
+                "path": rf"C:\VMs\{name}\{name}.vmx",
+                "console": console,
+                "is_template": False,
+                "linked_clone_of": source.name if clone_type == CloneType.LINKED else None,
+            },
+        )
+        for a in clone.adapters:
+            a.ip = IpInfo()
+        self._vms[new_id] = clone
+        self._snapshots[new_id] = ([], None)
+        if clone_type == CloneType.LINKED and snapshot is not None:
+            snaps, current = self._snapshots[vm_id]
+            self._snapshots[vm_id] = (
+                [
+                    s.model_copy(update={"used_by_clones": [*s.used_by_clones, name]})
+                    if s.id == snapshot.id
+                    else s
+                    for s in snaps
+                ],
+                current,
+            )
+        return deepcopy(clone)
+
+    async def set_template(self, vm_id: str, template: bool) -> VMDetail:
+        vm = self._vm(vm_id)
+        if vm.power_state != PowerState.OFF:
+            raise ActionNotAllowed("De .vmx mag alleen gewijzigd worden als de VM uit staat")
+        vm.is_template = template
+        return deepcopy(vm)
 
     async def list_networks(self) -> list[Network]:
         return build_networks(_NETWORKS, list(self._vms.values()))

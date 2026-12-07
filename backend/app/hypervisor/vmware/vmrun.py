@@ -101,3 +101,18 @@ class Vmrun:
         if with_children:
             args.append("andDeleteChildren")
         await self.run(*args, timeout=self.SNAPSHOT_TIMEOUT)
+
+    # ---------- klonen ----------
+    # Gekoppeld (linked): <1 s, deelt de schijf van de snapshot. Volledig: kopieert alle
+    # schijven, dus minuten tot lang bij grote VM's.
+
+    CLONE_TIMEOUT = 3600.0
+
+    async def clone(
+        self, vmx: Path, target: Path, *, linked: bool, snapshot: str | None, name: str
+    ) -> None:
+        args = ["clone", str(vmx), str(target), "linked" if linked else "full"]
+        if snapshot is not None:
+            args.append(f"-snapshot={snapshot}")
+        args.append(f"-cloneName={name}")
+        await self.run(*args, timeout=self.CLONE_TIMEOUT)

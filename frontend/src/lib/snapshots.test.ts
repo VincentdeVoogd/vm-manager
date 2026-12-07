@@ -10,7 +10,9 @@ function snap(id: string, parent: string | null, created: string, name = `s${id}
 		created,
 		parent_id: parent,
 		is_current: false,
-		actionable: true
+		actionable: true,
+		with_memory: false,
+		used_by_clones: []
 	};
 }
 

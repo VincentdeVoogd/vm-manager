@@ -21,7 +21,7 @@ from app.hypervisor.base import (
     VMNotFound,
 )
 from app.hypervisor.vmware.netconfig import NatConfig, VMwareNetConfig
-from app.hypervisor.vmware.snapshots import VmsdInfo, read_vmsd
+from app.hypervisor.vmware.snapshots import VmsdInfo, read_vmsd, without_missing_clones
 from app.hypervisor.vmware.vmrest import VmrestClient, VmrestVM, VmrestVmnet
 from app.hypervisor.vmware.vmrun import Vmrun, VmrunError, normalize_path
 from app.hypervisor.vmware.vmx import (
@@ -30,12 +30,14 @@ from app.hypervisor.vmware.vmx import (
     adapters_from_vmx,
     guest_info,
     is_encrypted,
+    is_template,
     read_vmx,
     vnc_config,
     write_vmx_keys,
 )
 from app.models import (
     Adapter,
+    CloneType,
     ConsoleInfo,
     HostInfo,
     Network,
@@ -360,6 +362,8 @@ class VMwareBackend(HypervisorBackend):
             tools_running=(tools_ips is not None) if power == PowerState.ON else None,
             adapters=adapters,
             console=_console_info(vmx),
+            is_template=is_template(vmx),
+            linked_clone_of=await asyncio.to_thread(_linked_clone_of, Path(vm.path)),
         )
 
     # ---------- publieke API ----------
@@ -381,6 +385,7 @@ class VMwareBackend(HypervisorBackend):
             cpus=cpus,
             memory_mb=memory,
             encrypted=is_encrypted(vmx),
+            is_template=is_template(vmx),
         )
 
     async def get_vm(self, vm_id: str) -> VMDetail:
@@ -452,7 +457,7 @@ class VMwareBackend(HypervisorBackend):
         if is_encrypted(vmx):
             raise ActionNotAllowed(
                 "Versleutelde VM: de instellingen zitten versleuteld in de .vmx. "
-                "Zet VNC aan via VMware Workstation (VM Settings → Options → VNC Connections)."
+                "Wijzig dit via VMware Workstation zelf (VM Settings → Options)."
             )
         state = await self._power(vm, _RunningVMs(self.vmrun))
         if state != PowerState.OFF:
@@ -470,7 +475,7 @@ class VMwareBackend(HypervisorBackend):
             backup = await asyncio.to_thread(write_vmx_keys, path, updates)
         except (OSError, VmxWriteError) as exc:
             raise ActionFailed(f"De .vmx kon niet geschreven worden: {exc}") from exc
-        log.info("VNC-instellingen gewijzigd in %s (backup: %s)", path.name, backup.name)
+        log.info("%s gewijzigd: %s (backup: %s)", path.name, sorted(updates), backup.name)
 
     async def enable_console(self, vm_id: str) -> ConsoleInfo:
         async with self._lock_for(vm_id):
@@ -529,7 +534,7 @@ class VMwareBackend(HypervisorBackend):
     @staticmethod
     async def _read_snapshots(vmx: Path) -> VmsdInfo:
         try:
-            return await asyncio.to_thread(read_vmsd, vmx)
+            return await asyncio.to_thread(lambda: without_missing_clones(read_vmsd(vmx)))
         except OSError as exc:
             raise HypervisorError(f"Snapshotbestand (.vmsd) niet leesbaar: {exc}") from exc
 
@@ -647,11 +652,116 @@ class VMwareBackend(HypervisorBackend):
         async with self._lock_for(vm_id):
             vmrun, path, info = await self._writable_snapshots(vm_id)
             target = self._vmrun_path(info, snapshot_id)
+            affected = info.subtree(snapshot_id) if with_children else [info.by_uid(snapshot_id)]
+            clones = [c for s in affected if s is not None for c in s.clones]
+            if clones:
+                names = ", ".join(sorted({_vmx_stem(c) for c in clones}))
+                raise ActionNotAllowed(
+                    f"Deze snapshot is nodig voor gekoppelde klonen ({names}). "
+                    "Verwijder eerst die klonen, of maak er volledige klonen van in VMware."
+                )
             try:
                 await vmrun.delete_snapshot(path, target, with_children=with_children)
             except VmrunError as exc:
                 raise ActionFailed(f"Verwijderen mislukt: {exc}") from exc
             return _snapshot_list(await self._read_snapshots(path))
+
+    # ---------- klonen en templates ----------
+
+    async def clone_vm(
+        self, vm_id: str, name: str, clone_type: CloneType, snapshot_id: str | None
+    ) -> VMDetail:
+        linked = clone_type == CloneType.LINKED
+        async with self._lock_for(vm_id):
+            vmrun = self._vmrun_required()
+            vm = await self._find_vm(vm_id)
+            src = self._safe_vmx_path(vm)
+            src_vmx = await asyncio.to_thread(self._read_vmx, vm)
+            if is_encrypted(src_vmx):
+                raise ActionNotAllowed(
+                    "Versleutelde VM: vmrun vraagt dan het VM-wachtwoord. "
+                    "Kloon hem in VMware Workstation zelf (VM → Manage → Clone)."
+                )
+
+            snapshot_path: str | None = None
+            if snapshot_id is not None:
+                snapshot_path = self._vmrun_path(await self._read_snapshots(src), snapshot_id)
+            elif linked:
+                raise ActionNotAllowed("Een gekoppelde kloon heeft een snapshot nodig")
+            elif await self._power(vm, _RunningVMs(self.vmrun)) != PowerState.OFF:
+                # Zonder snapshot kopieert vmrun de huidige schijf: die moet stilstaan.
+                raise ActionNotAllowed("Zet de VM eerst uit, of kies een snapshot om van te klonen")
+
+            target = await self._clone_target(src, name)
+            try:
+                await vmrun.clone(src, target, linked=linked, snapshot=snapshot_path, name=name)
+            except VmrunError as exc:
+                raise ActionFailed(f"Klonen mislukt: {exc}") from exc
+            log.info("Kloon '%s' gemaakt van %s (%s)", name, vm_id, clone_type.value)
+
+            await self._prepare_clone(target, vm_id)
+            new_vm = await self._register(name, target)
+            return await self._detail(new_vm, await self._net_context())
+
+    async def _clone_target(self, src: Path, name: str) -> Path:
+        """``<map naast het origineel>/<naam>/<naam>.vmx``. De naam is al gevalideerd
+        (geen scheidingstekens, geen ..), maar we controleren het pad toch nog eens."""
+        if any(v.name.lower() == name.lower() for v in await self.list_vms()):
+            raise ActionNotAllowed(f"Er bestaat al een VM met de naam '{name}'")
+        base = src.parent.parent
+        folder = base / name
+        if folder.parent != base or folder.name != name:
+            raise ActionNotAllowed("Ongeldige naam voor een map")
+        if await asyncio.to_thread(folder.exists):
+            raise ActionNotAllowed(f"De map '{folder}' bestaat al; kies een andere naam")
+        return folder / f"{name}.vmx"
+
+    async def _prepare_clone(self, target: Path, source_id: str) -> None:
+        """vmrun kopieert de .vmx, dus ook de VNC-poort en het wachtwoord van het origineel.
+        Twee VM's op dezelfde poort botsen, en een gedeeld wachtwoord is geen goed idee."""
+        vmx = await asyncio.to_thread(read_vmx, target)
+        updates: dict[str, str | None] = {}
+        if "templatevm" in vmx:
+            updates["templateVM"] = None  # een kloon van een template is zelf geen template
+        if vnc_config(vmx).enabled:
+            taken = await self._taken_vnc_ports(except_id="")
+            port = await asyncio.to_thread(pick_vnc_port, taken)
+            if port is None:
+                updates["RemoteDisplay.vnc.enabled"] = "FALSE"
+            else:
+                updates |= {
+                    "RemoteDisplay.vnc.port": str(port),
+                    "RemoteDisplay.vnc.ip": "127.0.0.1",
+                    "RemoteDisplay.vnc.password": generate_vnc_password(),
+                    "RemoteDisplay.vnc.key": None,
+                }
+        if updates:
+            await self._write(target, updates)
+
+    async def _register(self, name: str, target: Path) -> VmrestVM:
+        """Kloon in de bibliotheek van Workstation zetten (vmrun doet dat meestal al)."""
+        try:
+            await self.vmrest.register_vm(name, str(target))
+        except HypervisorUnavailable:
+            raise
+        except HypervisorError as exc:
+            raise ActionFailed(
+                f"Kloon gemaakt in {target.parent}, maar registreren mislukte: {exc}. "
+                "Open hem via File → Open in VMware Workstation."
+            ) from exc
+        wanted = normalize_path(target)
+        for vm in await self.vmrest.list_vms():
+            if normalize_path(vm.path) == wanted:
+                return vm
+        raise ActionFailed(f"Kloon gemaakt in {target.parent}, maar vmrest toont hem niet")
+
+    async def set_template(self, vm_id: str, template: bool) -> VMDetail:
+        async with self._lock_for(vm_id):
+            vm = await self._find_vm(vm_id)
+            path, vmx = await self._writable_vmx(vm)
+            if is_template(vmx) != template:
+                await self._write(path, {"templateVM": "TRUE" if template else None})
+            return await self._detail(vm, await self._net_context())
 
     async def get_host_info(self) -> HostInfo:
         hostname, os_name = host_basics()
@@ -685,10 +795,37 @@ def _snapshot_list(info: VmsdInfo) -> SnapshotList:
                 parent_id=s.parent_uid,
                 is_current=s.uid == info.current_uid,
                 actionable=info.vmrun_path(s.uid) is not None,
+                with_memory=s.with_memory,
+                used_by_clones=sorted({_vmx_stem(c) for c in s.clones}),
             )
             for s in info.snapshots
         ],
     )
+
+
+def _vmx_stem(path: str) -> str:
+    """Naam van een VM uit een .vmx-pad (in de .vmsd staan paden, geen namen)."""
+    return Path(path.replace("\\", "/")).stem
+
+
+def _linked_clone_of(vmx: Path) -> str | None:
+    """Naam van de VM waarvan deze VM een gekoppelde kloon is (uit de eigen .vmsd).
+    We lezen alleen de displayName uit de .vmx van het origineel, verder niets."""
+    try:
+        parents = read_vmsd(vmx).clone_of
+    except OSError:
+        return None
+    if not parents:
+        return None
+    parent = Path(parents[0])
+    if parent.suffix.lower() == ".vmx" and parent.is_absolute():
+        try:
+            name = guest_info(read_vmx(parent))[0]
+        except OSError:
+            name = None
+        if name:
+            return name
+    return _vmx_stem(parents[0])
 
 
 def _console_info(vmx: dict[str, str]) -> ConsoleInfo:

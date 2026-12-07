@@ -2,6 +2,7 @@
 // (zie backend/app/security.py): zonder token weigert de backend alles.
 
 import type {
+	CloneRequest,
 	ConsoleInfo,
 	ConsoleSession,
 	HostInfo,
@@ -89,13 +90,23 @@ export function createApi(token: string, fetchFn: FetchFn = fetch, base = '/api'
 				body: JSON.stringify({ name })
 			}),
 		revertSnapshot: (id: string, snapshotId: string) =>
-			request<SnapshotList>(
-				`${vmPath(id)}/snapshots/${encodeURIComponent(snapshotId)}/revert`,
-				{ method: 'POST', body: JSON.stringify({ confirm: true }) }
-			),
+			request<SnapshotList>(`${vmPath(id)}/snapshots/${encodeURIComponent(snapshotId)}/revert`, {
+				method: 'POST',
+				body: JSON.stringify({ confirm: true })
+			}),
 		deleteSnapshot: (id: string, snapshotId: string) =>
 			request<SnapshotList>(`${vmPath(id)}/snapshots/${encodeURIComponent(snapshotId)}`, {
 				method: 'DELETE'
+			}),
+		cloneVm: (id: string, body: CloneRequest) =>
+			request<VMDetail>(`${vmPath(id)}/clone`, {
+				method: 'POST',
+				body: JSON.stringify(body)
+			}),
+		setTemplate: (id: string, template: boolean) =>
+			request<VMDetail>(`${vmPath(id)}/template`, {
+				method: 'PUT',
+				body: JSON.stringify({ template, confirm: true })
 			}),
 		listNetworks: () => request<Network[]>('/networks'),
 		getHost: () => request<HostInfo>('/host')

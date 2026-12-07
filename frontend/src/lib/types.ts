@@ -30,6 +30,8 @@ export interface VMSummary {
 	cpus: number | null;
 	memory_mb: number | null;
 	encrypted: boolean;
+	/** Template-modus van Workstation (templateVM in de .vmx) */
+	is_template: boolean;
 }
 
 export interface ConsoleInfo {
@@ -51,6 +53,8 @@ export interface VMDetail extends VMSummary {
 	tools_running: boolean | null;
 	adapters: Adapter[];
 	console: ConsoleInfo;
+	/** Naam van de VM waarvan dit een gekoppelde kloon is */
+	linked_clone_of: string | null;
 }
 
 export interface NetworkMember {
@@ -102,6 +106,10 @@ export interface Snapshot {
 	is_current: boolean;
 	/** false: vmrun kan hem niet eenduidig aanspreken ('/' in een naam) */
 	actionable: boolean;
+	/** genomen terwijl de VM aanstond */
+	with_memory: boolean;
+	/** gekoppelde klonen die deze snapshot nodig hebben (dan niet verwijderbaar) */
+	used_by_clones: string[];
 }
 
 /** Snapshot van een draaiende VM: bestaat al, maar VMware schrijft het geheugen nog weg. */
@@ -119,4 +127,13 @@ export interface SnapshotList {
 	pending: PendingSnapshot | null;
 	/** fout van een snapshot die op de achtergrond afliep (wordt één keer gemeld) */
 	background_error: string | null;
+}
+
+export type CloneType = 'linked' | 'full';
+
+export interface CloneRequest {
+	name: string;
+	type: CloneType;
+	/** verplicht bij 'linked'; zonder snapshot kloont 'full' de huidige toestand (VM uit) */
+	snapshot_id: string | null;
 }
