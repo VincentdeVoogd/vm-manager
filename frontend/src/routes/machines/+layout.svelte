@@ -95,29 +95,6 @@
 			{/each}
 		</div>
 
-		{#if currentId && memory}
-			<div class="ram" title="Blauw gearceerd: toegewezen aan actieve VM's">
-				<div class="ram-text">
-					<span>RAM</span>
-					<span class="mono"
-						>{formatGb(memory.total_mb - memory.available_mb)} / {formatGb(memory.total_mb)}</span
-					>
-				</div>
-				<div
-					class="ram-bar"
-					role="meter"
-					aria-label="Geheugen van deze pc in gebruik"
-					aria-valuemin="0"
-					aria-valuemax={memory.total_mb}
-					aria-valuenow={memory.total_mb - memory.available_mb}
-				>
-					<span class="used" style:width="{pct(memory.total_mb - memory.available_mb)}%"></span>
-					<span class="vms" style:width="{pct(vmMemoryMb)}%"></span>
-				</div>
-				<div class="ram-sub">VM's: {formatGb(vmMemoryMb)} · vrij {formatGb(memory.available_mb)}</div>
-			</div>
-		{/if}
-
 		<div class="host">
 			<div class="host-title">Host</div>
 			{#if host}
@@ -145,6 +122,28 @@
 				></span>
 				{LIVE_LABEL[liveStatus.state]}
 			</div>
+			{#if currentId && memory}
+				<div class="ram" title="Blauw gearceerd: toegewezen aan actieve VM's">
+					<div class="ram-text">
+						<span>RAM</span>
+						<span class="mono"
+							>{formatGb(memory.total_mb - memory.available_mb)} / {formatGb(memory.total_mb)}</span
+						>
+					</div>
+					<div
+						class="ram-bar"
+						role="meter"
+						aria-label="Geheugen van deze pc in gebruik"
+						aria-valuemin="0"
+						aria-valuemax={memory.total_mb}
+						aria-valuenow={memory.total_mb - memory.available_mb}
+					>
+						<span class="used" style:width="{pct(memory.total_mb - memory.available_mb)}%"></span>
+						<span class="vms" style:width="{pct(vmMemoryMb)}%"></span>
+					</div>
+					<div class="ram-sub">VM's: {formatGb(vmMemoryMb)} · vrij {formatGb(memory.available_mb)}</div>
+				</div>
+			{/if}
 		</div>
 	</aside>
 
@@ -299,8 +298,9 @@
 		margin: 0;
 	}
 	.ram {
-		margin-top: auto;
-		padding: 0 6px;
+		margin-top: 4px;
+		padding-top: 8px;
+		border-top: 1px solid var(--divider);
 		font-size: 11px;
 		color: var(--muted);
 		display: flex;
