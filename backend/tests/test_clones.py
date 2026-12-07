@@ -324,3 +324,113 @@ def test_api_full_clone_of_off_vm(client: TestClient) -> None:
     r = client.post("/api/vms/FAKEWIN110001/clone", json={"name": "Win kopie", "type": "full"})
     assert r.status_code == 201
     assert r.json()["linked_clone_of"] is None
+
+
+# ---------- verwijderen ----------
+
+
+def _router_off(mock) -> None:
+    mock.get(f"/vms/{ROUTER}/power").respond(json={"power_state": "poweredOff"})
+
+
+def _fake_vmware_delete(mock, vmx: Path):
+    """vmrest DELETE: VMware wist de VM-bestanden, maar niet onze backups."""
+
+    def delete(_: httpx.Request) -> httpx.Response:
+        vmx.unlink()
+        return httpx.Response(204)
+
+    return mock.delete(f"/vms/{ROUTER}").mock(side_effect=delete)
+
+
+async def test_delete_vm_cleans_up_only_our_backups(backend_vmrun, mock_vmrest, vm_dir) -> None:
+    backend, _ = backend_vmrun
+    _router_off(mock_vmrest)
+    route = _fake_vmware_delete(mock_vmrest, vm_dir / "router.vmx")
+    (vm_dir / "router.vmx.vmm-backup-20261207-120000").write_text("x")
+    (vm_dir / "kali.vmx.vmm-backup-20261207-120000").write_text("x")
+
+    await backend.delete_vm(ROUTER)
+
+    assert route.called
+    assert not (vm_dir / "router.vmx.vmm-backup-20261207-120000").exists()
+    assert (vm_dir / "kali.vmx.vmm-backup-20261207-120000").exists()  # van een andere VM
+    assert vm_dir.is_dir()  # niet leeg: blijft staan
+
+
+async def test_delete_vm_refusals(backend_vmrun, mock_vmrest, vm_dir) -> None:
+    backend, _ = backend_vmrun
+    route = mock_vmrest.delete(url__regex=r"/vms/.*").respond(204)
+    with pytest.raises(ActionNotAllowed, match="uit"):
+        await backend.delete_vm(KALI)  # draait
+    with pytest.raises(ActionNotAllowed, match="Versleutelde"):
+        await backend.delete_vm(ENC)
+
+    _router_off(mock_vmrest)
+    with (vm_dir / "router.vmx").open("a", encoding="utf-8") as f:
+        f.write('templateVM = "TRUE"\n')
+    with pytest.raises(ActionNotAllowed, match="Template"):
+        await backend.delete_vm(ROUTER)
+
+    write_vmx_text = (vm_dir / "router.vmx").read_text(encoding="utf-8")
+    (vm_dir / "router.vmx").write_text(write_vmx_text.replace('templateVM = "TRUE"\n', ""))
+    clone = vm_dir.parent / "Kind" / "Kind.vmx"
+    clone.parent.mkdir()
+    clone.write_text("", encoding="utf-8")
+    (vm_dir / "router.vmsd").write_text(f'snapshot0.uid = "1"\nsnapshot0.clone0 = "{clone}"\n')
+    with pytest.raises(ActionNotAllowed, match=r"klonen hebben deze VM nodig \(Kind\)"):
+        await backend.delete_vm(ROUTER)
+    assert (await backend.get_vm(ROUTER)).linked_clones == ["Kind"]
+    assert not route.called
+
+
+async def test_delete_vm_vmrest_error(backend_vmrun, mock_vmrest) -> None:
+    backend, _ = backend_vmrun
+    _router_off(mock_vmrest)
+    mock_vmrest.delete(f"/vms/{ROUTER}").respond(500, json={"Code": 1, "Message": "in gebruik"})
+    with pytest.raises(ActionFailed, match="in gebruik"):
+        await backend.delete_vm(ROUTER)
+
+
+def test_remove_leftovers(tmp_path: Path) -> None:
+    from app.hypervisor.vmware.backend import _remove_leftovers
+
+    folder = tmp_path / "VM [1]"  # glob-tekens in de naam mogen niets anders raken
+    folder.mkdir()
+    vmx = folder / "VM [1].vmx"
+    vmx.write_text("")
+    (folder / "VM [1].vmx.vmm-backup-1").write_text("")
+    _remove_leftovers(vmx)  # .vmx bestaat nog: niets aanraken
+    assert (folder / "VM [1].vmx.vmm-backup-1").exists()
+    vmx.unlink()
+    _remove_leftovers(vmx)
+    assert not folder.exists()
+
+
+async def test_source_lists_its_linked_clones(cloning) -> None:
+    backend, _, _ = cloning
+    await backend.clone_vm(KALI, "Kloon", CloneType.LINKED, "1")
+    assert (await backend.get_vm(KALI)).linked_clones == ["Kloon"]
+
+
+def test_api_delete_vm(client: TestClient) -> None:
+    win = "/api/vms/FAKEWIN110001"
+    assert client.delete(win).status_code == 409  # geen confirm
+    assert client.delete(f"{KALI_URL}?confirm=true").status_code == 409  # draait
+    assert client.delete(f"{win}?confirm=true").status_code == 204
+    assert client.get(win).status_code == 404
+    assert client.delete(f"{win}?confirm=true").status_code == 404
+
+
+def test_api_delete_clone_frees_source(client: TestClient) -> None:
+    win = "/api/vms/FAKEWIN110001"
+    client.post(f"{win}/snapshots", json={"name": "basis"})
+    sid = client.get(f"{win}/snapshots").json()["snapshots"][0]["id"]
+    clone = client.post(f"{win}/clone", json={"name": "Win kloon", "snapshot_id": sid}).json()
+
+    assert client.get(win).json()["linked_clones"] == ["Win kloon"]
+    assert client.delete(f"{win}?confirm=true").status_code == 409
+    assert client.delete(f"/api/vms/{clone['id']}?confirm=true").status_code == 204
+    assert client.get(win).json()["linked_clones"] == []
+    assert client.get(f"{win}/snapshots").json()["snapshots"][0]["used_by_clones"] == []
+    assert client.delete(f"{win}?confirm=true").status_code == 204

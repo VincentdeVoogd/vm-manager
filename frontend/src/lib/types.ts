@@ -55,6 +55,8 @@ export interface VMDetail extends VMSummary {
 	console: ConsoleInfo;
 	/** Naam van de VM waarvan dit een gekoppelde kloon is */
 	linked_clone_of: string | null;
+	/** Gekoppelde klonen die deze VM nodig hebben (dan niet verwijderbaar) */
+	linked_clones: string[];
 }
 
 export interface NetworkMember {

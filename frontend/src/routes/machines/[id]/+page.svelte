@@ -2,6 +2,7 @@
 	import { api, ApiError } from '#lib/api.ts';
 	import CloneDialog from '#lib/components/CloneDialog.svelte';
 	import Console from '#lib/components/Console.svelte';
+	import DeleteDialog from '#lib/components/DeleteDialog.svelte';
 	import Snapshots from '#lib/components/Snapshots.svelte';
 	import {
 		ACTION_BUSY,
@@ -27,6 +28,7 @@
 	let actionError = $state<string | null>(null);
 	let busy = $state<string | null>(null);
 	let cloning = $state(false);
+	let deleting = $state(false);
 	let loadSeq = 0;
 
 	const id = $derived(page.params.id ?? '');
@@ -73,6 +75,11 @@
 	async function cloneCreated(clone: VMDetail) {
 		await vmStore.refresh(); // nieuwe VM in de zijbalk
 		await goto(resolve('/machines/[id]', { id: clone.id }));
+	}
+
+	async function vmDeleted() {
+		await vmStore.refresh();
+		await goto(resolve('/machines'));
 	}
 
 	async function toggleTemplate() {
@@ -150,6 +157,9 @@
 					aria-pressed={vm.is_template}
 					onclick={toggleTemplate}>{vm.is_template ? 'Geen template meer' : 'Maak template'}</button
 				>
+				<button class="btn danger" disabled={busy !== null} onclick={() => (deleting = true)}
+					>Verwijderen…</button
+				>
 			</div>
 		</div>
 
@@ -174,6 +184,10 @@
 				onCreated={cloneCreated}
 				onClose={() => (cloning = false)}
 			/>
+		{/if}
+
+		{#if deleting}
+			<DeleteDialog {vm} onDeleted={vmDeleted} onClose={() => (deleting = false)} />
 		{/if}
 
 		<div class="columns">

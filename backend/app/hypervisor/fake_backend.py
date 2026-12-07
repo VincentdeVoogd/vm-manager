@@ -166,10 +166,13 @@ class FakeBackend(HypervisorBackend):
             key=lambda v: v.name.lower(),
         )
 
+    def _linked_clones(self, vm: VMDetail) -> list[str]:
+        return sorted(v.name for v in self._vms.values() if v.linked_clone_of == vm.name)
+
     async def get_vm(self, vm_id: str) -> VMDetail:
-        if vm_id not in self._vms:
-            raise VMNotFound(vm_id)
-        return deepcopy(self._vms[vm_id])
+        vm = deepcopy(self._vm(vm_id))
+        vm.linked_clones = self._linked_clones(vm)
+        return vm
 
     async def power(self, vm_id: str, action: PowerAction, *, gui: bool = False) -> VMSummary:
         vm = self._vms.get(vm_id)
@@ -337,6 +340,33 @@ class FakeBackend(HypervisorBackend):
             raise ActionNotAllowed("De .vmx mag alleen gewijzigd worden als de VM uit staat")
         vm.is_template = template
         return deepcopy(vm)
+
+    async def delete_vm(self, vm_id: str) -> None:
+        vm = self._vm(vm_id)
+        if vm.encrypted:
+            raise ActionNotAllowed("Versleutelde VM: verwijder hem in VMware Workstation zelf")
+        if vm.is_template:
+            raise ActionNotAllowed("Template-modus staat aan: zet die eerst uit")
+        if vm.power_state != PowerState.OFF:
+            raise ActionNotAllowed("Zet de VM eerst uit (ook niet bij suspend of pauze)")
+        if clones := self._linked_clones(vm):
+            raise ActionNotAllowed(
+                f"Gekoppelde klonen hebben deze VM nodig ({', '.join(clones)}). "
+                "Verwijder eerst die klonen."
+            )
+        del self._vms[vm_id]
+        del self._snapshots[vm_id]
+        # Snapshots van het origineel zijn niet langer "in gebruik" door deze kloon.
+        for other, (snaps, current) in self._snapshots.items():
+            self._snapshots[other] = (
+                [
+                    s.model_copy(
+                        update={"used_by_clones": [c for c in s.used_by_clones if c != vm.name]}
+                    )
+                    for s in snaps
+                ],
+                current,
+            )
 
     async def list_networks(self) -> list[Network]:
         return build_networks(_NETWORKS, list(self._vms.values()))

@@ -122,6 +122,11 @@ class HypervisorBackend(ABC):
         """Template-modus aan/uit (alleen als de VM uit staat; schrijft de .vmx met backup)."""
 
     @abstractmethod
+    async def delete_vm(self, vm_id: str) -> None:
+        """VM met al zijn bestanden verwijderen. Voorwaarden: uit, geen template, niet
+        versleuteld, en geen gekoppelde klonen die hem nodig hebben."""
+
+    @abstractmethod
     async def list_networks(self) -> list[Network]: ...
 
     @abstractmethod

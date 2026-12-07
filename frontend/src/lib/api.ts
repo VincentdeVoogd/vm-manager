@@ -55,6 +55,7 @@ export function createApi(token: string, fetchFn: FetchFn = fetch, base = '/api'
 			throw new ApiError(0, 'network', 'Backend niet bereikbaar. Draait hij op 127.0.0.1:8765?');
 		}
 		if (!response.ok) throw await toError(response);
+		if (response.status === 204) return undefined as T; // geen inhoud (bv. na verwijderen)
 		return (await response.json()) as T;
 	}
 
@@ -103,6 +104,7 @@ export function createApi(token: string, fetchFn: FetchFn = fetch, base = '/api'
 				method: 'POST',
 				body: JSON.stringify(body)
 			}),
+		deleteVm: (id: string) => request<void>(`${vmPath(id)}?confirm=true`, { method: 'DELETE' }),
 		setTemplate: (id: string, template: boolean) =>
 			request<VMDetail>(`${vmPath(id)}/template`, {
 				method: 'PUT',

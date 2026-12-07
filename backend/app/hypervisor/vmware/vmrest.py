@@ -185,6 +185,11 @@ class VmrestClient:
         )
         return VmrestPower.model_validate(data)
 
+    async def delete_vm(self, vm_id: str) -> None:
+        """DELETE /vms/{id}: haalt de VM uit de bibliotheek én wist zijn bestanden
+        (gemeten, vmrest 1.3.1: 204 en de map is leeg op onze eigen backups na)."""
+        await self._request("DELETE", f"/vms/{vm_id}", vm_id=vm_id, timeout=300.0)
+
     async def register_vm(self, name: str, vmx: str) -> None:
         """POST /vms/registration: VM toevoegen aan de bibliotheek van Workstation (en dus
         aan GET /vms). Staat hij er al in (code 147), dan is dat ook goed."""

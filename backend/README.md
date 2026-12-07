@@ -112,6 +112,20 @@ het Workstation-venster (via vmrun).
   vmrun zet de kloon meestal zelf al in de bibliotheek.
 - Template-modus (`templateVM = "TRUE"` in de `.vmx`): alleen als de VM uit staat, met backup.
 
+## VM verwijderen
+
+`DELETE /api/vms/{id}?confirm=true` → 204. Wist de VM **met al zijn bestanden** (vmrest
+`DELETE /vms/{id}`); kan niet ongedaan worden. Alleen als:
+
+- de VM **uit** staat (niet bij suspend of pauze),
+- template-modus **uit** staat,
+- de VM **niet versleuteld** is,
+- **geen gekoppelde kloon** hem nog nodig heeft (`linked_clones` in `GET /api/vms/{id}`).
+
+Anders 409 met de reden. Daarna ruimt de backend onze eigen `.vmx`-backups op en de map, als
+die dan leeg is. In de UI kan je pas op "Verwijderen" drukken als aan alles voldaan is en je de
+naam van de VM hebt ingetypt.
+
 ## Testen
 
 ```powershell

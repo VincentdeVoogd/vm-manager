@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Body, Path
+from fastapi import APIRouter, Body, HTTPException, Path, Query, Response, status
 
 from app.hypervisor.base import VM_ID_PATTERN
 from app.models import PowerRequest, VMDetail, VMSummary
@@ -35,3 +35,24 @@ async def power(
 ) -> VMSummary:
     """Start, netjes afsluiten, forceer uit, suspend, pauze of hervat. Geeft de nieuwe status."""
     return await backend.power(vm_id, request.action, gui=request.gui)
+
+
+@router.delete(
+    "/{vm_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses={
+        404: {"description": "VM onbekend"},
+        409: {"description": "Voorwaarde niet voldaan (aan, template, versleuteld, klonen)"},
+    },
+)
+async def delete_vm(
+    vm_id: VmId,
+    backend: Backend,
+    confirm: Annotated[bool, Query(description="Moet true zijn: kan niet ongedaan worden")] = False,
+) -> Response:
+    """Verwijdert de VM met al zijn bestanden. Voorwaarden: de VM staat uit, is geen
+    template, is niet versleuteld en geen gekoppelde kloon heeft hem nodig."""
+    if not confirm:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Bevestiging (confirm=true) vereist")
+    await backend.delete_vm(vm_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

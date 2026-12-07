@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import glob
 import ipaddress
 import logging
 import time
@@ -329,6 +330,7 @@ class VMwareBackend(HypervisorBackend):
         self, vm: VmrestVM, ctx: _NetContext, running: _RunningVMs | None = None
     ) -> VMDetail:
         vmx = await asyncio.to_thread(self._read_vmx, vm)
+        clone_of, linked_clones = await asyncio.to_thread(_clone_relations, Path(vm.path))
         power = await self._power(vm, running or _RunningVMs(self.vmrun))
         tools_ips = await self._tools_ips(vm.id) if power == PowerState.ON else None
         name, guest_os, cpus, memory = guest_info(vmx)
@@ -363,7 +365,8 @@ class VMwareBackend(HypervisorBackend):
             adapters=adapters,
             console=_console_info(vmx),
             is_template=is_template(vmx),
-            linked_clone_of=await asyncio.to_thread(_linked_clone_of, Path(vm.path)),
+            linked_clone_of=clone_of,
+            linked_clones=linked_clones,
         )
 
     # ---------- publieke API ----------
@@ -763,6 +766,32 @@ class VMwareBackend(HypervisorBackend):
                 await self._write(path, {"templateVM": "TRUE" if template else None})
             return await self._detail(vm, await self._net_context())
 
+    # ---------- verwijderen ----------
+
+    async def delete_vm(self, vm_id: str) -> None:
+        async with self._lock_for(vm_id):
+            vm = await self._find_vm(vm_id)
+            path = self._safe_vmx_path(vm)
+            vmx = await asyncio.to_thread(self._read_vmx, vm)
+            if is_encrypted(vmx):
+                raise ActionNotAllowed(_DELETE_ENCRYPTED)
+            if is_template(vmx):
+                raise ActionNotAllowed(_DELETE_TEMPLATE)
+            if await self._power(vm, _RunningVMs(self.vmrun)) != PowerState.OFF:
+                raise ActionNotAllowed(_DELETE_NOT_OFF)
+            _, clones = await asyncio.to_thread(_clone_relations, path)
+            if clones:
+                raise ActionNotAllowed(_delete_has_clones(clones))
+            try:
+                await self.vmrest.delete_vm(vm_id)
+            except HypervisorUnavailable:
+                raise
+            except HypervisorError as exc:
+                raise ActionFailed(f"Verwijderen mislukt: {exc}") from exc
+            log.info("VM %s verwijderd (%s)", vm_id, path.parent)
+            await asyncio.to_thread(_remove_leftovers, path)
+        self._action_locks.pop(vm_id, None)
+
     async def get_host_info(self) -> HostInfo:
         hostname, os_name = host_basics()
         reachable, adapters = await asyncio.gather(
@@ -803,18 +832,50 @@ def _snapshot_list(info: VmsdInfo) -> SnapshotList:
     )
 
 
+_DELETE_ENCRYPTED = "Versleutelde VM: verwijder hem in VMware Workstation zelf"
+_DELETE_TEMPLATE = "Template-modus staat aan: zet die eerst uit"
+_DELETE_NOT_OFF = "Zet de VM eerst uit (ook niet bij suspend of pauze)"
+
+
+def _delete_has_clones(clones: list[str]) -> str:
+    return (
+        f"Gekoppelde klonen hebben deze VM nodig ({', '.join(clones)}). Verwijder eerst die klonen."
+    )
+
+
+def _remove_leftovers(vmx: Path) -> None:
+    """Na het verwijderen door VMware: onze eigen .vmx-backups en de dan lege map weg.
+    Alleen als de .vmx echt weg is, en alleen bestanden die wij zelf maakten."""
+    if vmx.exists():
+        return
+    try:
+        for backup in vmx.parent.glob(f"{glob.escape(vmx.name)}.vmm-backup-*"):
+            if backup.is_file():
+                backup.unlink()
+        if vmx.parent.is_dir() and not any(vmx.parent.iterdir()):
+            vmx.parent.rmdir()
+    except OSError as exc:
+        log.warning("Opruimen na verwijderen van %s lukte niet helemaal: %s", vmx.parent, exc)
+
+
 def _vmx_stem(path: str) -> str:
     """Naam van een VM uit een .vmx-pad (in de .vmsd staan paden, geen namen)."""
     return Path(path.replace("\\", "/")).stem
 
 
-def _linked_clone_of(vmx: Path) -> str | None:
-    """Naam van de VM waarvan deze VM een gekoppelde kloon is (uit de eigen .vmsd).
-    We lezen alleen de displayName uit de .vmx van het origineel, verder niets."""
+def _clone_relations(vmx: Path) -> tuple[str | None, list[str]]:
+    """(waarvan is deze VM een gekoppelde kloon, welke bestaande gekoppelde klonen hebben
+    deze VM nodig), uit de eigen .vmsd."""
     try:
-        parents = read_vmsd(vmx).clone_of
+        info = without_missing_clones(read_vmsd(vmx))
     except OSError:
-        return None
+        return None, []
+    clones = sorted({_vmx_stem(c) for s in info.snapshots for c in s.clones})
+    return _parent_name(info.clone_of), clones
+
+
+def _parent_name(parents: tuple[str, ...]) -> str | None:
+    """Naam van het origineel. We lezen alleen de displayName uit zijn .vmx, verder niets."""
     if not parents:
         return None
     parent = Path(parents[0])

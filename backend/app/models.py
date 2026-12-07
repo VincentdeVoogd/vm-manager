@@ -123,6 +123,9 @@ class VMDetail(VMSummary):
     linked_clone_of: str | None = Field(
         default=None, description="Naam van de VM waarvan dit een gekoppelde kloon is"
     )
+    linked_clones: list[str] = Field(
+        default=[], description="Gekoppelde klonen die deze VM nodig hebben (niet verwijderbaar)"
+    )
 
 
 SNAPSHOT_ID_PATTERN = r"^[0-9]{1,10}$"
