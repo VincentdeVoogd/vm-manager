@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { comboEvents, KEY_COMBOS, wsUrl } from './console';
+import { comboEvents, KEY_COMBOS, keysymFor, PHYSICAL_KEYSYMS, wsUrl } from './console';
 
 describe('comboEvents', () => {
 	it('drukt in volgorde en laat omgekeerd los', () => {
@@ -30,5 +30,40 @@ describe('wsUrl', () => {
 			'ws://localhost:5173/api/x?ticket=a'
 		);
 		expect(wsUrl('/p', { protocol: 'https:', host: 'h' })).toBe('wss://h/p');
+	});
+});
+
+describe('fysieke toetsen', () => {
+	it('azerty "1" (Shift + toets 1) blijft toets 1, niet het teken "!"', () => {
+		// noVNC zou keysym "1" sturen; VMware maakt daar met Shift "!" van
+		expect(keysymFor('physical', 'Digit1', 0x31)).toBe(0x31);
+		// azerty "&" (zelfde toets zonder Shift): noVNC stuurt "&", wij toets 1
+		expect(keysymFor('physical', 'Digit1', 0x26)).toBe(0x31);
+	});
+
+	it('letters volgens plaats: azerty A zit op de plaats van Q', () => {
+		expect(keysymFor('physical', 'KeyQ', 0x61)).toBe(0x71);
+	});
+
+	it('AltGr, de <>-toets en dode toetsen krijgen een bruikbare keysym', () => {
+		expect(keysymFor('physical', 'AltRight', 0xfe03)).toBe(0xffea);
+		expect(keysymFor('physical', 'IntlBackslash', 0x3c)).toBe(0x3c);
+		expect(keysymFor('physical', 'BracketLeft', null)).toBe(0x5b);
+	});
+
+	it('numpad altijd als numpad, ook met NumLock uit', () => {
+		expect(keysymFor('physical', 'Numpad1', 0xff9c)).toBe(0xffb1); // KP_End → KP_1
+		expect(keysymFor('physical', 'NumpadEnter', 0xff0d)).toBe(0xff8d);
+	});
+
+	it('andere toetsen en de modus "tekens" blijven zoals noVNC ze stuurt', () => {
+		expect(keysymFor('physical', 'Escape', 0xff1b)).toBe(0xff1b);
+		expect(keysymFor('physical', 'ShiftLeft', 0xffe1)).toBe(0xffe1);
+		expect(keysymFor('chars', 'Digit1', 0x26)).toBe(0x26);
+	});
+
+	it('elke keysym wijst naar één toets (geen dubbele)', () => {
+		const values = Object.values(PHYSICAL_KEYSYMS);
+		expect(new Set(values).size).toBe(values.length);
 	});
 });

@@ -156,7 +156,13 @@ def test_vnc_password() -> None:
 
 def test_detail_has_console(client: TestClient) -> None:
     console = client.get("/api/vms/FAKEKALI00001").json()["console"]
-    assert console == {"enabled": True, "port": 5901, "local_only": True, "password_known": True}
+    assert console == {
+        "enabled": True,
+        "port": 5901,
+        "local_only": True,
+        "password_known": True,
+        "physical_keymap": False,
+    }
 
 
 def test_enable_requires_confirm(client: TestClient) -> None:

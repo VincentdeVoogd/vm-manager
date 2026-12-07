@@ -76,3 +76,75 @@ export function wsUrl(path: string, loc: Pick<Location, 'protocol' | 'host'>): s
 	const scheme = loc.protocol === 'https:' ? 'wss' : 'ws';
 	return `${scheme}://${loc.host}${path}`;
 }
+
+// ---- toetsenbord: "fysieke toetsen" ----
+//
+// noVNC stuurt standaard het *teken* dat je toetsenbord maakt (keysym). De VNC-server van
+// VMware zet dat met een us-tabel terug om naar een toets, en geeft Shift/AltGr los mee. Op
+// azerty gaat dat mis: "1" typ je met Shift, dus de VM krijgt Shift + 1 = "!". AltGr
+// (ISO_Level3_Shift) en dode toetsen (^ ¨) staan niet eens in die tabel.
+//
+// In de modus "fysieke toetsen" sturen we per toets*plaats* (KeyboardEvent.code) de keysym die
+// in VMware's us-tabel bij precies die toets hoort. De VM krijgt dan dezelfde toetsen als met
+// een echt toetsenbord, en zijn eigen indeling bepaalt het teken. Toetsen die hier niet staan
+// (Esc, F1, pijlen, Shift, Ctrl, ...) zijn niet afhankelijk van de indeling: die laten we zo.
+
+export type KeyboardMode = 'physical' | 'chars';
+
+export const KEYBOARD_MODES: { mode: KeyboardMode; label: string; title: string }[] = [
+	{
+		mode: 'physical',
+		label: 'Fysiek',
+		title: 'Toetsen volgens hun plaats; de toetsenbordindeling van de VM kiest het teken'
+	},
+	{
+		mode: 'chars',
+		label: 'Tekens',
+		title: 'Het teken dat je toetsenbord maakt (standaard van noVNC; fout bij azerty)'
+	}
+];
+
+const ascii = (c: string) => c.charCodeAt(0);
+
+export const PHYSICAL_KEYSYMS: Readonly<Record<string, number>> = Object.freeze({
+	// letters en cijfers (kleine letters: Shift gaat apart mee)
+	...Object.fromEntries(
+		[...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'].map((c) => [`Key${c}`, ascii(c.toLowerCase())])
+	),
+	...Object.fromEntries([...'0123456789'].map((c) => [`Digit${c}`, ascii(c)])),
+	Backquote: ascii('`'), // 0x029: ² op azerty
+	Minus: ascii('-'),
+	Equal: ascii('='),
+	BracketLeft: ascii('['), // ^ ¨ op azerty (dode toets)
+	BracketRight: ascii(']'),
+	Backslash: 0x5c, // backslash, toets 0x02b: µ op azerty
+	Semicolon: ascii(';'),
+	Quote: ascii("'"),
+	Comma: ascii(','),
+	Period: ascii('.'),
+	Slash: ascii('/'),
+	// Extra toets naast linker-Shift (ISO, < > op azerty). Staat niet in VMware's us-tabel;
+	// de backend zet een eigen tabel in de .vmx waarin "less" naar deze toets wijst.
+	IntlBackslash: ascii('<'),
+	Space: ascii(' '),
+	// AltGr: Alt_R staat wel in de tabel, ISO_Level3_Shift (wat noVNC stuurt) niet.
+	AltRight: 0xffea,
+	// Numpad: altijd de numpad-toets; NumLock in de VM bepaalt cijfer of pijl.
+	...Object.fromEntries([...'0123456789'].map((c) => [`Numpad${c}`, 0xffb0 + Number(c)])),
+	NumpadDecimal: 0xffae,
+	NumpadAdd: 0xffab,
+	NumpadSubtract: 0xffad,
+	NumpadMultiply: 0xffaa,
+	NumpadDivide: 0xffaf,
+	NumpadEnter: 0xff8d
+});
+
+/** Keysym om te sturen voor een toets. In de modus 'chars' blijft die van noVNC. */
+export function keysymFor(
+	mode: KeyboardMode,
+	code: string,
+	noVncKeysym: number | null
+): number | null {
+	if (mode === 'chars') return noVncKeysym;
+	return PHYSICAL_KEYSYMS[code] ?? noVncKeysym;
+}

@@ -7,9 +7,12 @@
 	import {
 		comboEvents,
 		KEY_COMBOS,
+		KEYBOARD_MODES,
+		keysymFor,
 		SCALE_OPTIONS,
 		wsUrl,
 		type Combo,
+		type KeyboardMode,
 		type ScaleMode
 	} from '#lib/console.ts';
 	import { actionsFor, type ActionButton } from '#lib/format.ts';
@@ -46,6 +49,7 @@
 
 	let scale = $state<ScaleMode>(readPref<ScaleMode>('vmm.console.scale', 'fit'));
 	let autoRelease = $state(readPref<boolean>('vmm.console.autoRelease', true));
+	let keyboardMode = $state<KeyboardMode>(readPref<KeyboardMode>('vmm.console.keyboard', 'physical'));
 
 	const vmId = $derived(vm.id);
 	const running = $derived(vm.power_state === 'on' || vm.power_state === 'paused');
@@ -62,6 +66,11 @@
 	}
 	$effect(() => localStorage.setItem('vmm.console.scale', JSON.stringify(scale)));
 	$effect(() => localStorage.setItem('vmm.console.autoRelease', JSON.stringify(autoRelease)));
+	$effect(() => localStorage.setItem('vmm.console.keyboard', JSON.stringify(keyboardMode)));
+	// De <>-toets heeft in de modus 'fysiek' onze toetsentabel in de .vmx nodig.
+	const keymapMissing = $derived(
+		keyboardMode === 'physical' && vm.console.enabled && !vm.console.physical_keymap
+	);
 
 	// ---- schaal ----
 	// noVNC kent alleen "passend" (scaleViewport) of 100%. Voor 125%/150% vervangen we zijn
@@ -95,6 +104,38 @@
 		if (rfb && status === 'connected') applyScale(rfb, mode);
 	});
 
+	// ---- toetsenbord ----
+	// noVNC bepaalt per toetsaanslag een keysym en roept dan _keyboard.onkeyevent aan. Daar
+	// zetten we die keysym om (zie keysymFor in console.ts). Zo blijft alles van noVNC zelf
+	// werken: AltGr-detectie op Windows, NumLock/CapsLock gelijk houden, toetsen loslaten bij
+	// focusverlies. Bij loslaten sturen we dezelfde keysym als bij indrukken, ook als je de
+	// modus intussen wisselde. Getest met noVNC 1.7.0.
+	type KeyEventFn = (
+		keysym: number | null,
+		code: string,
+		down: boolean,
+		numlock?: boolean | null,
+		capslock?: boolean | null
+	) => void;
+	type KeyboardInternals = { _keyboard: { onkeyevent: KeyEventFn } };
+
+	function hookKeyboard(r: RFB) {
+		const keyboard = (r as unknown as KeyboardInternals)._keyboard;
+		const original = keyboard.onkeyevent;
+		const pressed = new Map<string, number | null>();
+		keyboard.onkeyevent = (keysym, code, down, numlock, capslock) => {
+			let sent: number | null;
+			if (down) {
+				sent = pressed.get(code) ?? keysymFor(keyboardMode, code, keysym);
+				pressed.set(code, sent);
+			} else {
+				sent = pressed.has(code) ? (pressed.get(code) ?? null) : keysymFor(keyboardMode, code, keysym);
+				pressed.delete(code);
+			}
+			if (sent !== null) original(sent, code, down, numlock, capslock);
+		};
+	}
+
 	// ---- verbinden ----
 	function disconnect() {
 		const r = rfb;
@@ -115,6 +156,7 @@
 				wsProtocols: ['binary']
 			});
 			hookScale(r);
+			hookKeyboard(r);
 			r.background = '#0b1220';
 			r.focusOnClick = true;
 			r.addEventListener('connect', () => {
@@ -241,6 +283,17 @@
 		await changeConsole(() => api.enableConsole(vm.id));
 	}
 
+	async function updateKeymap() {
+		const msg =
+			`Toetsentabel instellen voor "${vm.name}"?
+
+` +
+			'De app voegt RemoteDisplay.vnc.keyMapFile toe aan de .vmx (eerst een backup). ' +
+			'Poort en wachtwoord blijven gelijk.';
+		if (!window.confirm(msg)) return;
+		await changeConsole(() => api.enableConsole(vm.id));
+	}
+
 	async function disableConsole() {
 		if (!window.confirm(`VNC-console uitschakelen voor "${vm.name}"? (.vmx wordt aangepast, met backup)`))
 			return;
@@ -275,6 +328,20 @@
 					aria-pressed={scale === opt.mode}
 					disabled={status !== 'connected'}
 					onclick={() => (scale = opt.mode)}>{opt.label}</button
+				>
+			{/each}
+		</div>
+
+		<div class="scale" role="group" aria-label="Toetsenbord">
+			{#each KEYBOARD_MODES as opt (opt.mode)}
+				<button
+					class="seg"
+					title={opt.title}
+					aria-pressed={keyboardMode === opt.mode}
+					onclick={() => {
+						keyboardMode = opt.mode;
+						rfb?.focus();
+					}}>{opt.label}</button
 				>
 			{/each}
 		</div>
@@ -321,6 +388,17 @@
 				<button class="btn small" disabled={toggling} onclick={enableConsole}>Beperken tot 127.0.0.1</button>
 			{:else}
 				Zet de VM uit om dit te beperken.
+			{/if}
+		</div>
+	{/if}
+
+	{#if keymapMissing}
+		<div class="keymap-note" role="status">
+			De toets <kbd>&lt; &gt;</kbd> werkt pas met de toetsentabel van VM Manager in de .vmx.
+			{#if isOff}
+				<button class="btn small" disabled={toggling} onclick={updateKeymap}>Toetsentabel instellen</button>
+			{:else}
+				Zet de VM uit om die in te stellen.
 			{/if}
 		</div>
 	{/if}
@@ -467,7 +545,7 @@
 		border-left: 1px solid #374151;
 	}
 	.seg[aria-pressed='true'] {
-		background: var(--accent);
+		background: var(--accent-bg);
 		color: #fff;
 		font-weight: 600;
 	}
@@ -480,7 +558,7 @@
 		background: #1f2937;
 	}
 	.seg[aria-pressed='true']:hover:not(:disabled) {
-		background: var(--accent-dark);
+		background: var(--accent-bg-hover);
 	}
 	.seg:disabled,
 	.bar-btn:disabled {
@@ -557,8 +635,8 @@
 		font-size: 12px;
 	}
 	.exposed {
-		background: #fef2f2;
-		color: #7f1d1d;
+		background: var(--error-bg);
+		color: var(--error-fg);
 		font-size: 13px;
 		padding: 8px 12px;
 		display: flex;
@@ -626,10 +704,27 @@
 		font: inherit;
 	}
 	.console-error {
-		background: #fef2f2;
+		background: var(--error-bg);
 		color: var(--danger);
 		padding: 8px 12px;
 		font-size: 13px;
+	}
+	.keymap-note {
+		background: var(--info-bg);
+		color: var(--info-fg);
+		font-size: 13px;
+		padding: 8px 12px;
+		display: flex;
+		gap: 8px;
+		align-items: center;
+		flex-wrap: wrap;
+	}
+	.keymap-note kbd {
+		font-family: var(--mono);
+		border: 1px solid var(--info-border);
+		border-radius: 4px;
+		padding: 0 4px;
+		background: var(--surface);
 	}
 	.kbd-state.active {
 		color: #93c5fd;

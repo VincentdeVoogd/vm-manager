@@ -277,6 +277,7 @@ class VncConfig:
     ip: str | None
     password: str | None  # leesbaar wachtwoord, als het in de .vmx staat
     has_key: bool  # versluierd wachtwoord (vnc.key) dat VMware er zelf bij zet
+    keymap_file: str | None = None  # eigen toetsentabel (RemoteDisplay.vnc.keyMapFile)
 
     @property
     def local_only(self) -> bool:
@@ -301,4 +302,5 @@ def vnc_config(vmx: dict[str, str]) -> VncConfig:
         ip=vmx.get("remotedisplay.vnc.ip"),
         password=vmx.get("remotedisplay.vnc.password") or None,
         has_key="remotedisplay.vnc.key" in vmx,
+        keymap_file=vmx.get("remotedisplay.vnc.keymapfile") or None,
     )
