@@ -81,3 +81,13 @@ def test_hypervisor_down_gives_502(settings) -> None:
 def test_host_has_memory(client) -> None:
     memory = client.get("/api/host").json()["memory"]
     assert memory == {"total_mb": 32768, "available_mb": 20480}
+
+
+def test_mount_tools(client: TestClient) -> None:
+    assert client.post("/api/vms/FAKEPFSENSE01/tools/mount").status_code == 204
+    off = client.post("/api/vms/FAKEWIN110001/tools/mount")
+    assert off.status_code == 409
+    assert (
+        client.post("/api/vms/FAKEPFSENSE01/tools/mount", headers={"Authorization": ""}).status_code
+        == 401
+    )

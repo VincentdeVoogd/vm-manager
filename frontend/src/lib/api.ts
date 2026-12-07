@@ -115,6 +115,8 @@ export function createApi(token: Value, fetchFn: FetchFn = fetch, base: Value = 
 				method: 'POST',
 				body: JSON.stringify(body)
 			}),
+		/** Steekt de VMware Tools-cd in de draaiende VM (vmrun installTools). */
+		mountTools: (id: string) => request<void>(`${vmPath(id)}/tools/mount`, { method: 'POST' }),
 		deleteVm: (id: string) => request<void>(`${vmPath(id)}?confirm=true`, { method: 'DELETE' }),
 		setTemplate: (id: string, template: boolean) =>
 			request<VMDetail>(`${vmPath(id)}/template`, {
@@ -132,7 +134,8 @@ export function createApi(token: Value, fetchFn: FetchFn = fetch, base: Value = 
 			}),
 		getHost: () => request<HostInfo>('/host'),
 		/** Desktop-app: de backend opent de standaardbrowser met een eenmalige inlogcode. */
-		openInBrowser: () => request<void>('/browser/open', { method: 'POST' })
+		openInBrowser: (path = '/') =>
+			request<void>('/browser/open', { method: 'POST', body: JSON.stringify({ path }) })
 	};
 }
 

@@ -29,6 +29,11 @@ router = APIRouter(prefix="/browser", tags=["browser"])  # onder /api, dus mét 
 public_router = APIRouter(prefix="/auth", tags=["browser"])  # zonder token
 
 
+class OpenRequest(BaseModel):
+    # Alleen een pagina van de app zelf (bv. /machines/ABC), nooit een andere site.
+    path: str = Field(default="/", pattern=r"^/[A-Za-z0-9/_-]{0,200}$")
+
+
 class BrowserLogin(BaseModel):
     code: str = Field(min_length=20, max_length=100)
 
@@ -44,7 +49,7 @@ def default_opener(url: str) -> None:
 
 
 @router.post("/open", status_code=status.HTTP_204_NO_CONTENT)
-async def open_in_browser(request: Request) -> Response:
+async def open_in_browser(request: Request, body: OpenRequest | None = None) -> Response:
     origin: str | None = request.app.state.public_origin
     if origin is None:
         raise HTTPException(
@@ -54,7 +59,8 @@ async def open_in_browser(request: Request) -> Response:
     code = request.app.state.login_codes.issue(CODE_SCOPE)
     opener: Callable[[str], None] = request.app.state.open_url
     try:
-        opener(f"{origin}/#login={code}")
+        path = body.path if body else "/"
+        opener(f"{origin}{path}#login={code}")
     except OSError as exc:
         log.warning("Browser openen mislukt: %s", exc)
         raise HTTPException(

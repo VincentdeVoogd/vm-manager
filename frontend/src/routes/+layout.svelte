@@ -14,6 +14,7 @@
 	import type { SetupStatus } from '#lib/types.ts';
 	import { liveStatus } from '#lib/live.svelte.ts';
 	import { vmStore } from '#lib/state.svelte.ts';
+	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import type { LayoutProps } from './$types';
@@ -30,11 +31,11 @@
 	let browserBusy = $state(false);
 	let browserError = $state<string | null>(null);
 
-	async function openInBrowser() {
+	async function openInBrowser(path = '/') {
 		browserBusy = true;
 		browserError = null;
 		try {
-			await api.openInBrowser();
+			await api.openInBrowser(path);
 		} catch (err) {
 			browserError = err instanceof Error ? err.message : String(err);
 		} finally {
@@ -73,7 +74,60 @@
 		return () => liveStatus.stop();
 	});
 
+	// ---- Desktop-app: rechtsklik / middelklik op links ----
+	// Het venster kent geen tabbladen: "In nieuw tabblad openen" van WebView2 doet niets.
+	// Daarom een eigen menu op links (Openen / Openen in browser), en elders geen menu,
+	// behalve in invoervelden en op geselecteerde tekst (knippen, kopiëren, plakken).
+	let linkMenu = $state<{ x: number; y: number; href: string } | null>(null);
+
+	function appLink(target: EventTarget | null): string | null {
+		const a = (target as Element | null)?.closest?.('a[href^="/"]');
+		return a?.getAttribute('href') ?? null;
+	}
+
+	function onContextMenu(e: MouseEvent) {
+		if (!desktop || e.defaultPrevented) return; // console: noVNC stuurt rechtsklik naar de VM
+		const target = e.target as Element;
+		const href = appLink(target);
+		if (href) {
+			e.preventDefault();
+			linkMenu = {
+				x: Math.min(e.clientX, window.innerWidth - 220),
+				y: Math.min(e.clientY, window.innerHeight - 90),
+				href
+			};
+			return;
+		}
+		if (target.closest('input, textarea, select, [contenteditable="true"]')) return;
+		if (window.getSelection()?.toString()) return;
+		e.preventDefault();
+	}
+
+	function onAuxClick(e: MouseEvent) {
+		// Middelklik op een link = "in nieuw tabblad" → in de browser openen.
+		const href = desktop && e.button === 1 ? appLink(e.target) : null;
+		if (!href) return;
+		e.preventDefault();
+		openInBrowser(href);
+	}
+
+	function onLinkClick(e: MouseEvent) {
+		// Ctrl/Shift+klik op een link zou een nieuw venster openen; in de app → browser.
+		const href = desktop && (e.ctrlKey || e.shiftKey || e.metaKey) ? appLink(e.target) : null;
+		if (!href) return;
+		e.preventDefault();
+		openInBrowser(href);
+	}
+
+	function closeLinkMenu(e: Event) {
+		if (linkMenu && !(e.target as Element).closest?.('.link-menu')) linkMenu = null;
+	}
+
 	function onKeydown(e: KeyboardEvent) {
+		if (linkMenu && e.key === 'Escape') {
+			linkMenu = null;
+			return;
+		}
 		// Ctrl+K (Cmd+K op een Mac): command palette. Niet als de VM-console de toetsen
 		// krijgt: daar hoort Ctrl+K bij de VM (noVNC vangt het dan zelf af).
 		if (e.defaultPrevented) return;
@@ -89,7 +143,37 @@
 	<title>VM Manager</title>
 </svelte:head>
 
-<svelte:window onkeydown={onKeydown} />
+<svelte:window
+	onkeydown={onKeydown}
+	oncontextmenu={onContextMenu}
+	onauxclick={onAuxClick}
+	onclickcapture={onLinkClick}
+	onpointerdowncapture={closeLinkMenu}
+	onblur={() => (linkMenu = null)}
+	onresize={() => (linkMenu = null)}
+/>
+
+{#if linkMenu}
+	{@const href = linkMenu.href}
+	<div class="link-menu" role="menu" style:left="{linkMenu.x}px" style:top="{linkMenu.y}px">
+		<button
+			role="menuitem"
+			type="button"
+			onclick={() => {
+				linkMenu = null;
+				goto(href);
+			}}>Openen</button
+		>
+		<button
+			role="menuitem"
+			type="button"
+			onclick={() => {
+				linkMenu = null;
+				openInBrowser(href);
+			}}>Openen in browser</button
+		>
+	</div>
+{/if}
 
 <div class="app">
 	<header>
@@ -125,9 +209,9 @@
 			<button
 				class="btn open-browser"
 				type="button"
-				onclick={openInBrowser}
+				onclick={() => openInBrowser(page.url.pathname)}
 				disabled={browserBusy}
-				title="Open VM Manager in je standaardbrowser (eenmalige inloglink, 60 s geldig)"
+				title="Open deze pagina in je standaardbrowser (eenmalige inloglink, 60 s geldig)"
 			>
 				<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"
 					><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"></path></svg
@@ -274,6 +358,33 @@
 		border-radius: 4px;
 		padding: 1px 5px;
 		color: var(--muted);
+	}
+	.link-menu {
+		position: fixed;
+		z-index: 100;
+		min-width: 200px;
+		padding: 4px;
+		background: var(--surface);
+		border: 1px solid var(--border);
+		border-radius: var(--radius);
+		box-shadow: 0 10px 30px rgb(0 0 0 / 0.25);
+		display: flex;
+		flex-direction: column;
+	}
+	.link-menu button {
+		padding: 7px 10px;
+		border: 0;
+		border-radius: 6px;
+		background: none;
+		color: var(--text);
+		font: inherit;
+		font-size: 13px;
+		text-align: left;
+		cursor: pointer;
+	}
+	.link-menu button:hover,
+	.link-menu button:focus-visible {
+		background: var(--accent-soft);
 	}
 	.open-browser {
 		display: inline-flex;

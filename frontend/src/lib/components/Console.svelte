@@ -16,6 +16,15 @@
 		type ScaleMode
 	} from '#lib/console.ts';
 	import { actionsFor, type ActionButton } from '#lib/format.ts';
+	import {
+		actionsFor as guestActionsFor,
+		FAMILY_LABEL,
+		GUEST_LAYOUTS,
+		guestFamily,
+		typeEvents,
+		type GuestAction,
+		type GuestLayout
+	} from '#lib/guest.ts';
 	import type { VMDetail } from '#lib/types.ts';
 	import { onMount, type Snippet } from 'svelte';
 
@@ -44,6 +53,9 @@
 	let footEl = $state<HTMLDivElement>();
 	let fitHeight = $state<number | null>(null);
 	let keysOpen = $state(false);
+	let guestOpen = $state(false);
+	let guestNote = $state<{ text: string; error?: boolean } | null>(null);
+	let typing = $state(false);
 	let toggling = $state(false);
 	let toggleError = $state<string | null>(null);
 
@@ -67,6 +79,17 @@
 	$effect(() => localStorage.setItem('vmm.console.scale', JSON.stringify(scale)));
 	$effect(() => localStorage.setItem('vmm.console.autoRelease', JSON.stringify(autoRelease)));
 	$effect(() => localStorage.setItem('vmm.console.keyboard', JSON.stringify(keyboardMode)));
+
+	// Indeling van de gast, per VM onthouden (US tot je hem zelf op BE zet).
+	let guestLayouts = $state<Record<string, GuestLayout>>(
+		readPref<Record<string, GuestLayout>>('vmm.guest.layouts', {})
+	);
+	const guestLayout = $derived<GuestLayout>(guestLayouts[vm.id] ?? 'us');
+	$effect(() => localStorage.setItem('vmm.guest.layouts', JSON.stringify(guestLayouts)));
+	const guestActions = $derived(guestActionsFor(guestFamily(vm.guest_os)));
+	function setGuestLayout(layout: GuestLayout) {
+		guestLayouts = { ...guestLayouts, [vm.id]: layout };
+	}
 	// De <>-toets heeft in de modus 'fysiek' onze toetsentabel in de .vmx nodig.
 	const keymapMissing = $derived(
 		keyboardMode === 'physical' && vm.console.enabled && !vm.console.physical_keymap
@@ -217,6 +240,47 @@
 		rfb.focus();
 	}
 
+	const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+	async function runGuestAction(action: GuestAction) {
+		guestOpen = false;
+		guestNote = null;
+		if (action.mountTools) {
+			try {
+				await api.mountTools(vm.id);
+				guestNote = { text: `Tools-cd gekoppeld. ${action.note}` };
+			} catch (err) {
+				guestNote = { text: err instanceof Error ? err.message : String(err), error: true };
+			}
+			return;
+		}
+		if (!rfb || !action.command) return;
+		let events;
+		try {
+			events = typeEvents(action.command, guestLayout);
+		} catch (err) {
+			guestNote = { text: err instanceof Error ? err.message : String(err), error: true };
+			return;
+		}
+		typing = true;
+		rfb.focus();
+		try {
+			// Rustig typen: sommige gasten (tekstconsole) missen anders toetsen.
+			for (const { key, down } of events) {
+				rfb.sendKey(key.keysym, key.code, down);
+				if (!down) await pause(12);
+			}
+		} finally {
+			typing = false;
+		}
+		guestNote = {
+			text:
+				`Getypt, nog niet uitgevoerd: controleer het commando en druk zelf op Enter. ${action.note}` +
+				(action.kind === 'keyboard' ? ' Zet daarna "Gast typt in" op BE.' : '')
+		};
+		rfb.focus();
+	}
+
 	function onPointerLeave(e: PointerEvent) {
 		// "Muis automatisch vrijgeven": verlaat de muis de console, dan gaat ook het
 		// toetsenbord terug naar de app (geen Ctrl+Alt nodig).
@@ -228,12 +292,20 @@
 		if (autoRelease && rfb && keyboardInVm) rfb.blur();
 	}
 
-	function onWindowClick(e: MouseEvent) {
-		if (keysOpen && !(e.target as Element).closest('.keys')) keysOpen = false;
+	// Menu's sluiten bij elke klik ergens anders. Via pointerdown in de capture-fase: het
+	// console-beeld (noVNC) vangt muisklikken zelf af, waardoor een gewone 'click' het venster
+	// niet altijd bereikt (o.a. in de desktop-app).
+	function onWindowPointerDown(e: PointerEvent) {
+		const target = e.target as Element;
+		if (keysOpen && !target.closest('.keys')) keysOpen = false;
+		if (guestOpen && !target.closest('.guest')) guestOpen = false;
 	}
 
 	function onWindowKeydown(e: KeyboardEvent) {
-		if (keysOpen && e.key === 'Escape') keysOpen = false;
+		if (e.key === 'Escape') {
+			keysOpen = false;
+			guestOpen = false;
+		}
 	}
 
 	// ---- volledig scherm ----
@@ -317,7 +389,7 @@
 	const startInVmware = actionsFor('off')[1];
 </script>
 
-<svelte:window onclick={onWindowClick} onkeydown={onWindowKeydown} />
+<svelte:window onpointerdowncapture={onWindowPointerDown} onkeydown={onWindowKeydown} />
 
 <section class="console" class:fullscreen bind:this={rootEl} aria-label="Console">
 	<div class="console-bar">
@@ -352,13 +424,54 @@
 		</label>
 
 		<div class="bar-right">
+			<div class="keys guest">
+				<button
+					class="bar-btn"
+					aria-haspopup="menu"
+					aria-expanded={guestOpen}
+					disabled={status !== 'connected' || typing}
+					title="Commando's in de VM laten typen: toetsenbord op Belgisch, VMware Tools installeren"
+					onclick={() => {
+						keysOpen = false;
+						guestOpen = !guestOpen;
+					}}>{typing ? 'Bezig met typen…' : 'Gast instellen ▾'}</button
+				>
+				{#if guestOpen}
+					<div class="menu guest-menu" role="menu">
+						<div class="layout-row" role="group" aria-label="Indeling van de gast">
+							<span>Gast typt in</span>
+							{#each GUEST_LAYOUTS as opt (opt.layout)}
+								<button
+									class="seg small"
+									title={opt.title}
+									aria-pressed={guestLayout === opt.layout}
+									onclick={() => setGuestLayout(opt.layout)}>{opt.label}</button
+								>
+							{/each}
+						</div>
+						{#each guestActions as action, i (action.id)}
+							{#if i === 0 || guestActions[i - 1].family !== action.family}
+								<div class="menu-group" role="presentation">{FAMILY_LABEL[action.family]}</div>
+							{/if}
+							<button role="menuitem" class="menu-item stacked" onclick={() => runGuestAction(action)}>
+								<span>{action.label}</span>
+								{#if action.command}<code class="menu-cmd">{action.command}</code>{/if}
+								<span class="menu-hint">{action.note}</span>
+							</button>
+						{/each}
+					</div>
+				{/if}
+			</div>
 			<div class="keys">
 				<button
 					class="bar-btn"
 					aria-haspopup="menu"
 					aria-expanded={keysOpen}
 					disabled={status !== 'connected'}
-					onclick={() => (keysOpen = !keysOpen)}>Toetsen ▾</button
+					onclick={() => {
+						guestOpen = false;
+						keysOpen = !keysOpen;
+					}}>Toetsen ▾</button
 				>
 				{#if keysOpen}
 					<div class="menu" role="menu">
@@ -398,8 +511,17 @@
 			{#if isOff}
 				<button class="btn small" disabled={toggling} onclick={updateKeymap}>Toetsentabel instellen</button>
 			{:else}
-				Zet de VM uit om die in te stellen.
+				Dat gebeurt vanzelf bij de volgende start via VM Manager.
 			{/if}
+		</div>
+	{/if}
+
+	{#if guestNote}
+		<div class="keymap-note" class:error={guestNote.error} role="status">
+			<span>{guestNote.text}</span>
+			<button class="note-close" type="button" aria-label="Melding sluiten" onclick={() => (guestNote = null)}
+				>×</button
+			>
 		</div>
 	{/if}
 
@@ -629,6 +751,65 @@
 	}
 	.menu-item:hover {
 		background: var(--accent-soft);
+	}
+	.layout-row .seg {
+		height: 24px;
+		padding: 0 10px;
+		color: var(--text);
+		border: 1px solid var(--border);
+		border-radius: 6px;
+		font-size: 12px;
+	}
+	.layout-row .seg:hover:not(:disabled) {
+		background: var(--surface-2);
+	}
+	.layout-row .seg[aria-pressed='true'] {
+		color: var(--on-accent);
+		border-color: var(--accent-bg);
+	}
+	.keymap-note.error {
+		background: var(--error-bg);
+		color: var(--error-fg);
+	}
+	.note-close {
+		margin-left: auto;
+		background: none;
+		border: 0;
+		color: inherit;
+		font-size: 16px;
+		line-height: 1;
+		cursor: pointer;
+		padding: 0 4px;
+	}
+	.guest-menu {
+		width: 380px;
+		max-height: 70vh;
+		overflow-y: auto;
+	}
+	.layout-row {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		padding: 6px 8px;
+		font-size: 12px;
+		color: var(--muted);
+	}
+	.layout-row span {
+		margin-right: auto;
+	}
+	.menu-item.stacked {
+		flex-direction: column;
+		align-items: flex-start;
+		gap: 3px;
+	}
+	.menu-cmd {
+		font-family: var(--font-mono, 'JetBrains Mono', monospace);
+		font-size: 11px;
+		color: var(--text-2);
+		background: var(--surface-2);
+		border-radius: 4px;
+		padding: 2px 5px;
+		word-break: break-all;
 	}
 	.menu-hint {
 		color: var(--muted);

@@ -37,6 +37,17 @@ async def power(
     return await backend.power(vm_id, request.action, gui=request.gui)
 
 
+@router.post(
+    "/{vm_id}/tools/mount",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses={409: {"description": "VM staat niet aan, of VMware weigerde"}},
+)
+async def mount_tools(vm_id: VmId, backend: Backend) -> Response:
+    """Steekt de VMware Tools-cd in de draaiende VM (vmrun installTools)."""
+    await backend.mount_tools(vm_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 @router.delete(
     "/{vm_id}",
     status_code=status.HTTP_204_NO_CONTENT,

@@ -102,3 +102,12 @@ def test_websocket_origin_includes_own_origin(web_client: TestClient) -> None:
 def test_public_origin_only_loopback() -> None:
     with pytest.raises(ValueError):
         Settings(public_origin="http://0.0.0.0:8000")
+
+
+def test_open_specific_page(web_client: TestClient, opened: list[str]) -> None:
+    assert web_client.post("/api/browser/open", json={"path": "/machines/ABC"}).status_code == 204
+    assert opened[0].startswith(f"{ORIGIN}/machines/ABC#login=")
+    # Geen andere sites of rare paden.
+    for bad in ("//evil.example", "https://evil.example", "/../x", "/a?b=c", "machines"):
+        assert web_client.post("/api/browser/open", json={"path": bad}).status_code == 422
+    assert len(opened) == 1

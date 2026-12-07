@@ -78,6 +78,11 @@ class Vmrun:
     async def suspend(self, vmx: Path) -> None:
         await self.run("suspend", str(vmx))
 
+    async def install_tools(self, vmx: Path) -> None:
+        """Koppelt de VMware Tools-cd aan de draaiende VM (de installatie zelf gebeurt
+        in de gast). Werkt ook zonder Tools in de gast."""
+        await self.run("installTools", str(vmx))
+
     async def pause(self, vmx: Path) -> None:
         await self.run("pause", str(vmx))
 

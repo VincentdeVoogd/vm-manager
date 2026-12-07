@@ -959,6 +959,22 @@ class VMwareBackend(HypervisorBackend):
             await asyncio.to_thread(_remove_leftovers, path)
         self._action_locks.pop(vm_id, None)
 
+    async def mount_tools(self, vm_id: str) -> None:
+        async with self._lock_for(vm_id):
+            vm = await self._find_vm(vm_id)
+            vmrun = self._vmrun_required()
+            state = await self._power(vm, _RunningVMs(self.vmrun))
+            if state != PowerState.ON:
+                raise ActionNotAllowed(
+                    "Start de VM eerst: de Tools-cd kan alleen in een draaiende VM"
+                )
+            try:
+                await vmrun.install_tools(self._safe_vmx_path(vm))
+            except HypervisorUnavailable:
+                raise
+            except HypervisorError as exc:
+                raise ActionFailed(f"VMware kon de Tools-cd niet koppelen: {exc}") from exc
+
     async def get_host_info(self) -> HostInfo:
         hostname, os_name = host_basics()
         reachable, adapters = await asyncio.gather(

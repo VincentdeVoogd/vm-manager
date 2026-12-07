@@ -529,3 +529,22 @@ async def test_start_continues_when_keymap_unavailable(backend_keymap, mock_vmre
 
     assert put.called
     assert vmx.read_bytes() == before
+
+
+# ---------- VMware Tools-cd ----------
+
+
+async def test_mount_tools_uses_vmrun_on_running_vm(backend_vmrun, mock_vmrest, vm_dir) -> None:
+    backend, vmrun = backend_vmrun
+    vmrun.running.append(vm_dir / "kali.vmx")
+    _set_power(mock_vmrest, KALI, "poweredOn")
+    await backend.mount_tools(KALI)
+    assert ("installTools", str(vm_dir / "kali.vmx")) in vmrun.calls
+
+
+async def test_mount_tools_refuses_vm_that_is_off(backend_vmrun, mock_vmrest) -> None:
+    backend, vmrun = backend_vmrun
+    _set_power(mock_vmrest, KALI, "poweredOff")
+    with pytest.raises(ActionNotAllowed, match="Start de VM"):
+        await backend.mount_tools(KALI)
+    assert not any(c[0] == "installTools" for c in vmrun.calls)

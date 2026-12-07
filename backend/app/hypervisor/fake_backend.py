@@ -342,6 +342,10 @@ class FakeBackend(HypervisorBackend):
         vm.is_template = template
         return deepcopy(vm)
 
+    async def mount_tools(self, vm_id: str) -> None:
+        if self._vm(vm_id).power_state != PowerState.ON:
+            raise ActionNotAllowed("Start de VM eerst: de Tools-cd kan alleen in een draaiende VM")
+
     async def delete_vm(self, vm_id: str) -> None:
         vm = self._vm(vm_id)
         if vm.encrypted:

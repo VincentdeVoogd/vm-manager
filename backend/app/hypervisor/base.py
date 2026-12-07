@@ -127,6 +127,11 @@ class HypervisorBackend(ABC):
         """VM met al zijn bestanden verwijderen. Voorwaarden: uit, geen template, niet
         versleuteld, en geen gekoppelde klonen die hem nodig hebben."""
 
+    async def mount_tools(self, vm_id: str) -> None:
+        """De installatie-cd van VMware Tools in de draaiende VM steken (vooral voor
+        Windows-gasten; Linux gebruikt open-vm-tools uit de eigen pakketten)."""
+        raise ActionNotAllowed("VMware Tools koppelen kan niet met deze backend")
+
     @abstractmethod
     async def list_networks(self) -> list[Network]: ...
 
