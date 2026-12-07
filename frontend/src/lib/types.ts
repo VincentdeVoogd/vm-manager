@@ -183,3 +183,20 @@ export interface SetupStatus {
 	user: string | null;
 	message: string | null;
 }
+
+/** Gewenste toestand van een netwerkadapter (index null = nieuwe adapter). */
+export interface AdapterSetting {
+	index: number | null;
+	network_id: string;
+	connected_at_power_on: boolean;
+}
+
+/** Wijzigbare hardware; alleen als de VM uit staat (backend maakt eerst een backup). */
+export interface VMSettings {
+	cpus: number;
+	memory_mb: number;
+	adapters: AdapterSetting[];
+	iso_path: string | null;
+	/** Alleen lezen: heeft de VM een cd-station. */
+	cd_available: boolean;
+}

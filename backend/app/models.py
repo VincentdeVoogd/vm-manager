@@ -125,6 +125,43 @@ class ConsoleSession(BaseModel):
     )
 
 
+class AdapterSetting(BaseModel):
+    """Gewenste toestand van één netwerkadapter."""
+
+    index: int | None = Field(default=None, ge=0, le=9, description="None = nieuwe adapter")
+    network_id: str = Field(
+        pattern=r"^(vmnet\d{1,2}|lan:[0-9A-Za-z ?-]{1,80})$",
+        description="Netwerk zoals in GET /api/networks, bv. 'vmnet3' of 'lan:<pvnID>'",
+    )
+    connected_at_power_on: bool = True
+
+
+class VMSettings(BaseModel):
+    """Hardware die je in VM Manager kunt wijzigen (alleen als de VM uit staat)."""
+
+    cpus: int = Field(ge=1, le=64)
+    memory_mb: int = Field(ge=4, le=1_048_576, multiple_of=4)
+    adapters: list[AdapterSetting] = Field(
+        max_length=10, description="Volledige lijst: adapters die ontbreken, worden verwijderd"
+    )
+    iso_path: str | None = Field(
+        default=None,
+        max_length=260,
+        description="ISO in het cd-station bij het starten; None = geen ISO",
+    )
+    cd_available: bool = Field(
+        default=False, description="Alleen lezen: heeft de VM een cd-station"
+    )
+
+    @field_validator("adapters")
+    @classmethod
+    def _unique_indexes(cls, adapters: list[AdapterSetting]) -> list[AdapterSetting]:
+        indexes = [a.index for a in adapters if a.index is not None]
+        if len(indexes) != len(set(indexes)):
+            raise ValueError("Elke adapter mag maar één keer voorkomen")
+        return adapters
+
+
 class VMDetail(VMSummary):
     path: str
     tools_running: bool | None = Field(

@@ -19,6 +19,7 @@ from app.models import (
     SetupStatus,
     SnapshotList,
     VMDetail,
+    VMSettings,
     VMSummary,
 )
 
@@ -126,6 +127,14 @@ class HypervisorBackend(ABC):
     async def delete_vm(self, vm_id: str) -> None:
         """VM met al zijn bestanden verwijderen. Voorwaarden: uit, geen template, niet
         versleuteld, en geen gekoppelde klonen die hem nodig hebben."""
+
+    async def get_settings(self, vm_id: str) -> VMSettings:
+        """CPU, geheugen, netwerkadapters en ISO van een VM."""
+        raise ActionNotAllowed("Instellingen lezen kan niet met deze backend")
+
+    async def update_settings(self, vm_id: str, settings: VMSettings) -> VMDetail:
+        """Instellingen wijzigen: alleen als de VM uit staat, met backup van de .vmx."""
+        raise ActionNotAllowed("Instellingen wijzigen kan niet met deze backend")
 
     async def mount_tools(self, vm_id: str) -> None:
         """De installatie-cd van VMware Tools in de draaiende VM steken (vooral voor

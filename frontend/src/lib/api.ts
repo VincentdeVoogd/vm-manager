@@ -13,6 +13,7 @@ import type {
 	SetupStatus,
 	SnapshotList,
 	VMDetail,
+	VMSettings,
 	VMSummary
 } from './types';
 
@@ -114,6 +115,13 @@ export function createApi(token: Value, fetchFn: FetchFn = fetch, base: Value = 
 			request<VMDetail>(`${vmPath(id)}/clone`, {
 				method: 'POST',
 				body: JSON.stringify(body)
+			}),
+		getSettings: (id: string) => request<VMSettings>(`${vmPath(id)}/settings`),
+		/** Wijzigt de .vmx (backend maakt eerst een backup); alleen als de VM uit staat. */
+		updateSettings: (id: string, settings: VMSettings) =>
+			request<VMDetail>(`${vmPath(id)}/settings`, {
+				method: 'PUT',
+				body: JSON.stringify(settings)
 			}),
 		/** Steekt de VMware Tools-cd in de draaiende VM (vmrun installTools). */
 		mountTools: (id: string) => request<void>(`${vmPath(id)}/tools/mount`, { method: 'POST' }),

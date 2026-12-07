@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { api, ApiError } from '#lib/api.ts';
 	import CloneDialog from '#lib/components/CloneDialog.svelte';
+	import SettingsDialog from '#lib/components/SettingsDialog.svelte';
 	import Console from '#lib/components/Console.svelte';
 	import DeleteDialog from '#lib/components/DeleteDialog.svelte';
 	import Snapshots from '#lib/components/Snapshots.svelte';
@@ -29,6 +30,7 @@
 	let actionError = $state<string | null>(null);
 	let busy = $state<string | null>(null);
 	let cloning = $state(false);
+	let editing = $state(false);
 	let deleting = $state(false);
 	// Alleen verbonden adapters; de rest achter een knop (geldt per bezoek).
 	let showAllAdapters = $state(false);
@@ -166,6 +168,16 @@
 			<div class="actions" role="group" aria-label="Beheer">
 				<button
 					class="btn"
+					disabled={busy !== null || vm.encrypted || vm.power_state !== 'off'}
+					title={vm.encrypted
+						? 'Versleutelde VM: wijzig hem in VMware Workstation'
+						: vm.power_state !== 'off'
+							? 'Alleen als de VM uit staat'
+							: 'vCPU, geheugen, netwerkadapters en ISO'}
+					onclick={() => (editing = true)}>Instellingen…</button
+				>
+				<button
+					class="btn"
 					disabled={busy !== null || vm.encrypted}
 					title={vm.encrypted ? 'Versleutelde VM: kloon hem in VMware Workstation' : undefined}
 					onclick={() => (cloning = true)}>Klonen…</button
@@ -195,6 +207,18 @@
 				niet leesbaar en acties kunnen het VM-wachtwoord vragen. Beheer hem dan in VMware Workstation
 				zelf.
 			</div>
+		{/if}
+
+		{#if editing}
+			<SettingsDialog
+				{vm}
+				onSaved={(saved) => {
+					vm = saved;
+					vmStore.refresh(); // vCPU/RAM in de lijst en het RAM-overzicht
+					load(saved.id); // ook netwerken/IP's opnieuw
+				}}
+				onClose={() => (editing = false)}
+			/>
 		{/if}
 
 		{#if cloning}

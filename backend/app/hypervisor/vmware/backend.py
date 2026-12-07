@@ -25,6 +25,7 @@ from app.hypervisor.base import (
 from app.hypervisor.vmware.keymap import KEYMAP_NAME, KeymapError
 from app.hypervisor.vmware.netconfig import NatConfig, VMwareNetConfig
 from app.hypervisor.vmware.process import VmrestLauncher
+from app.hypervisor.vmware.settings import SettingsError, settings_from_vmx, settings_updates
 from app.hypervisor.vmware.snapshots import VmsdInfo, read_vmsd, without_missing_clones
 from app.hypervisor.vmware.vmrest import AuthCheck, VmrestClient, VmrestVM, VmrestVmnet
 from app.hypervisor.vmware.vmrun import Vmrun, VmrunError, normalize_path
@@ -53,6 +54,7 @@ from app.models import (
     Snapshot,
     SnapshotList,
     VMDetail,
+    VMSettings,
     VMSummary,
 )
 from app.services.console import generate_vnc_password, pick_vnc_port
@@ -959,6 +961,40 @@ class VMwareBackend(HypervisorBackend):
             await asyncio.to_thread(_remove_leftovers, path)
         self._action_locks.pop(vm_id, None)
 
+    # ---------- instellingen (CPU, geheugen, netwerk, ISO) ----------
+
+    def _nat_device(self) -> str:
+        nat = self.netconfig.nat()
+        return nat.device if nat else "vmnet8"
+
+    async def get_settings(self, vm_id: str) -> VMSettings:
+        vm = await self._find_vm(vm_id)
+        vmx = await asyncio.to_thread(self._read_vmx, vm)
+        if is_encrypted(vmx):
+            raise ActionNotAllowed(
+                "Versleutelde VM: de instellingen zitten versleuteld in de .vmx. "
+                "Wijzig ze via VMware Workstation zelf."
+            )
+        return settings_from_vmx(vmx, await asyncio.to_thread(self._nat_device))
+
+    async def update_settings(self, vm_id: str, settings: VMSettings) -> VMDetail:
+        if settings.iso_path is not None:
+            await asyncio.to_thread(_check_iso, settings.iso_path)
+        known = {n.id for n in await self.list_networks()}
+        async with self._lock_for(vm_id):
+            vm = await self._find_vm(vm_id)
+            path, vmx = await self._writable_vmx(vm)  # VM uit, niet versleuteld
+            nat_device = await asyncio.to_thread(self._nat_device)
+            try:
+                updates = settings_updates(
+                    vmx, settings, known_networks=known, nat_device=nat_device
+                )
+            except SettingsError as exc:
+                raise ActionNotAllowed(str(exc)) from exc
+            if updates:
+                await self._write(path, updates)
+        return await self.get_vm(vm_id)
+
     async def mount_tools(self, vm_id: str) -> None:
         async with self._lock_for(vm_id):
             vm = await self._find_vm(vm_id)
@@ -1072,6 +1108,16 @@ def _parent_name(parents: tuple[str, ...]) -> str | None:
         if name:
             return name
     return _vmx_stem(parents[0])
+
+
+def _check_iso(value: str) -> None:
+    """Alleen een bestaand .iso-bestand met een volledig pad (geen relatieve paden: VMware
+    zou die tegenover de VM-map lezen)."""
+    path = Path(value)
+    if not path.is_absolute() or path.suffix.lower() != ".iso":
+        raise ActionNotAllowed("Geef het volledige pad naar een .iso-bestand")
+    if not path.is_file():
+        raise ActionNotAllowed(f"ISO niet gevonden: {value}")
 
 
 def _console_info(vmx: dict[str, str]) -> ConsoleInfo:

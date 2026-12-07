@@ -5,7 +5,7 @@ from typing import Annotated
 from fastapi import APIRouter, Body, HTTPException, Path, Query, Response, status
 
 from app.hypervisor.base import VM_ID_PATTERN
-from app.models import PowerRequest, VMDetail, VMSummary
+from app.models import PowerRequest, VMDetail, VMSettings, VMSummary
 from app.routers.deps import Backend
 
 router = APIRouter(prefix="/vms", tags=["vms"])
@@ -35,6 +35,22 @@ async def power(
 ) -> VMSummary:
     """Start, netjes afsluiten, forceer uit, suspend, pauze of hervat. Geeft de nieuwe status."""
     return await backend.power(vm_id, request.action, gui=request.gui)
+
+
+@router.get("/{vm_id}/settings")
+async def get_settings(vm_id: VmId, backend: Backend) -> VMSettings:
+    """CPU, geheugen, netwerkadapters en ISO."""
+    return await backend.get_settings(vm_id)
+
+
+@router.put(
+    "/{vm_id}/settings",
+    responses={409: {"description": "VM staat niet uit, versleuteld, of ongeldige keuze"}},
+)
+async def update_settings(vm_id: VmId, body: VMSettings, backend: Backend) -> VMDetail:
+    """Wijzigt de .vmx (eerst een backup); alleen als de VM uit staat. Adapters die niet in
+    de lijst staan, worden verwijderd; adapters zonder index worden toegevoegd."""
+    return await backend.update_settings(vm_id, body)
 
 
 @router.post(

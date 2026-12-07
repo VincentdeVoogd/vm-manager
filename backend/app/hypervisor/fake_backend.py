@@ -14,6 +14,7 @@ from app.hypervisor.base import (
 )
 from app.models import (
     Adapter,
+    AdapterSetting,
     CloneType,
     ConsoleInfo,
     HostAdapter,
@@ -28,6 +29,7 @@ from app.models import (
     Snapshot,
     SnapshotList,
     VMDetail,
+    VMSettings,
     VMSummary,
 )
 from app.services.network_map import NetworkDef, build_networks
@@ -146,6 +148,7 @@ class FakeBackend(HypervisorBackend):
         self._vms = {vm.id: vm for vm in (vms if vms is not None else _default_vms())}
         # Echte VNC-servers (bv. in tests) per VM-id; standaard heeft de nep-backend er geen.
         self._console_targets = console_targets or {}
+        self._isos: dict[str, str] = {}
         # Snapshots per VM: (lijst in aanmaakvolgorde, huidige id)
         self._snapshots: dict[str, tuple[list[Snapshot], str | None]] = {
             vm_id: ([], None) for vm_id in self._vms
@@ -340,6 +343,56 @@ class FakeBackend(HypervisorBackend):
         if vm.power_state != PowerState.OFF:
             raise ActionNotAllowed("De .vmx mag alleen gewijzigd worden als de VM uit staat")
         vm.is_template = template
+        return deepcopy(vm)
+
+    async def get_settings(self, vm_id: str) -> VMSettings:
+        vm = self._vm(vm_id)
+        return VMSettings(
+            cpus=vm.cpus or 1,
+            memory_mb=vm.memory_mb or 4,
+            adapters=[
+                AdapterSetting(
+                    index=a.index,
+                    network_id=a.network_id,
+                    connected_at_power_on=a.connected_at_power_on,
+                )
+                for a in vm.adapters
+            ],
+            iso_path=self._isos.get(vm_id),
+            cd_available=True,
+        )
+
+    async def update_settings(self, vm_id: str, settings: VMSettings) -> VMDetail:
+        vm = self._vm(vm_id)
+        if vm.power_state != PowerState.OFF:
+            raise ActionNotAllowed("De .vmx mag alleen gewijzigd worden als de VM uit staat")
+        known = {n.id for n in await self.list_networks()}
+        old = {a.index: a for a in vm.adapters}
+        adapters: list[Adapter] = []
+        free = (n for n in range(10) if n not in old)
+        for a in settings.adapters:
+            if a.network_id not in known:
+                raise ActionNotAllowed(f"Onbekend netwerk: {a.network_id}")
+            if a.index is not None and a.index not in old:
+                raise ActionNotAllowed(f"Adapter {a.index + 1} bestaat niet (meer)")
+            index = a.index if a.index is not None else next(free)
+            new = _adapter(
+                index, a.network_id, old[index].mac if index in old else "", None, IpSource.UNKNOWN
+            )
+            adapters.append(
+                new.model_copy(
+                    update={
+                        "connected_at_power_on": a.connected_at_power_on,
+                        "mac": new.mac or None,
+                    }
+                )
+            )
+        vm.cpus, vm.memory_mb = settings.cpus, settings.memory_mb
+        vm.adapters = sorted(adapters, key=lambda a: a.index)
+        if settings.iso_path:
+            self._isos[vm_id] = settings.iso_path
+        else:
+            self._isos.pop(vm_id, None)
         return deepcopy(vm)
 
     async def mount_tools(self, vm_id: str) -> None:
