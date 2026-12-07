@@ -1,0 +1,19 @@
+# All times in this file are in UTC (GMT), not your local timezone.
+lease 192.168.92.133 {
+	starts 1 2026/11/23 17:17:54;
+	ends 1 2026/11/23 17:47:54;
+	hardware ethernet 00:0c:29:aa:00:01;
+	client-hostname "router";
+}
+lease 192.168.92.137 {
+	starts 1 2026/12/07 10:19:33;
+	ends 1 2026/12/07 10:49:33;
+	hardware ethernet 00:0c:29:aa:00:01;
+	uid 01:00:0c:29:aa:00:01;
+	client-hostname "router";
+}
+lease 192.168.56.140 {
+	starts 1 2026/12/07 10:00:00;
+	ends 1 2026/12/07 10:30:00;
+	hardware ethernet 00:0c:29:bb:00:01;
+}

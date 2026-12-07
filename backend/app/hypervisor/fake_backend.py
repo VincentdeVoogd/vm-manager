@@ -1,0 +1,163 @@
+"""In-memory nep-backend: voor tests en frontend-werk zonder VMware (``HYPERVISOR=fake``)."""
+
+from __future__ import annotations
+
+from copy import deepcopy
+
+from app.hypervisor.base import HypervisorBackend, VMNotFound
+from app.models import (
+    Adapter,
+    HostAdapter,
+    HostInfo,
+    IpInfo,
+    IpSource,
+    Network,
+    NetworkType,
+    PowerState,
+    VMDetail,
+    VMSummary,
+)
+from app.services.network_map import NetworkDef, build_networks
+
+_NETWORKS = [
+    NetworkDef("vmnet0", "Bridged (VMnet0)", NetworkType.BRIDGED),
+    NetworkDef(
+        "vmnet1",
+        "Host-only (VMnet1)",
+        NetworkType.HOST_ONLY,
+        "192.168.56.0",
+        "255.255.255.0",
+        None,
+        True,
+    ),
+    NetworkDef(
+        "vmnet8",
+        "NAT (VMnet8)",
+        NetworkType.NAT,
+        "192.168.92.0",
+        "255.255.255.0",
+        "192.168.92.2",
+        True,
+    ),
+    NetworkDef("vmnet2", "VMnet2", NetworkType.CUSTOM),
+]
+
+
+def _adapter(index: int, net: str, mac: str, ip: str | None, source: IpSource) -> Adapter:
+    if net.startswith("lan:"):
+        name, net_type = "DMZ", NetworkType.LAN_SEGMENT
+    else:
+        d = next(n for n in _NETWORKS if n.id == net)
+        name, net_type = d.name, d.type
+    return Adapter(
+        index=index,
+        network_id=net,
+        network_name=name,
+        network_type=net_type,
+        mac=mac,
+        connected_at_power_on=True,
+        device="e1000",
+        ip=IpInfo(address=ip, source=source),
+    )
+
+
+def _default_vms() -> list[VMDetail]:
+    T, L, U = IpSource.TOOLS, IpSource.DHCP_LEASE, IpSource.UNKNOWN
+    return [
+        VMDetail(
+            id="FAKEPFSENSE01",
+            name="pfSense",
+            power_state=PowerState.ON,
+            guest_os="freeBSD12-64",
+            cpus=1,
+            memory_mb=4096,
+            tools_running=False,
+            path=r"C:\VMs\pfSense\pfSense.vmx",
+            adapters=[
+                _adapter(0, "vmnet8", "00:0c:29:bf:4e:8c", "192.168.92.137", L),
+                _adapter(1, "vmnet2", "00:0c:29:bf:4e:96", None, U),
+                _adapter(2, "lan:52-fake", "00:0c:29:bf:4e:a0", None, U),
+            ],
+        ),
+        VMDetail(
+            id="FAKEKALI00001",
+            name="Kali - Attacker",
+            power_state=PowerState.ON,
+            guest_os="otherlinux-64",
+            cpus=4,
+            memory_mb=2048,
+            tools_running=True,
+            path=r"C:\VMs\Kali - Attacker\Kali - Attacker.vmx",
+            adapters=[_adapter(0, "vmnet2", "00:0c:29:65:0c:e0", "10.0.2.10", T)],
+        ),
+        VMDetail(
+            id="FAKEWIN110001",
+            name="Windows 11 x64",
+            power_state=PowerState.OFF,
+            guest_os="windows11-64",
+            cpus=2,
+            memory_mb=8192,
+            tools_running=None,
+            path=r"C:\VMs\Windows 11 x64\Windows 11 x64.vmx",
+            adapters=[_adapter(0, "vmnet0", "00:0c:29:11:22:33", None, U)],
+        ),
+        VMDetail(
+            id="FAKEWAZUH0001",
+            name="WazuhUbuntu",
+            power_state=PowerState.SUSPENDED,
+            guest_os="ubuntu-64",
+            cpus=2,
+            memory_mb=4096,
+            tools_running=None,
+            path=r"C:\VMs\WazuhUbuntu\WazuhUbuntu.vmx",
+            adapters=[
+                _adapter(0, "vmnet1", "00:0c:29:aa:bb:01", "192.168.56.130", L),
+                _adapter(1, "lan:52-fake", "00:0c:29:aa:bb:02", None, U),
+            ],
+        ),
+    ]
+
+
+class FakeBackend(HypervisorBackend):
+    name = "fake"
+
+    def __init__(self, vms: list[VMDetail] | None = None) -> None:
+        self._vms = {vm.id: vm for vm in (vms if vms is not None else _default_vms())}
+
+    async def list_vms(self) -> list[VMSummary]:
+        return sorted(
+            (VMSummary.model_validate(vm.model_dump()) for vm in self._vms.values()),
+            key=lambda v: v.name.lower(),
+        )
+
+    async def get_vm(self, vm_id: str) -> VMDetail:
+        if vm_id not in self._vms:
+            raise VMNotFound(vm_id)
+        return deepcopy(self._vms[vm_id])
+
+    async def list_networks(self) -> list[Network]:
+        return build_networks(_NETWORKS, list(self._vms.values()))
+
+    async def get_host_info(self) -> HostInfo:
+        return HostInfo(
+            hostname="FAKE-HOST",
+            os="Windows 11",
+            hypervisor=self.name,
+            hypervisor_reachable=True,
+            adapters=[
+                HostAdapter(
+                    name="Wi-Fi",
+                    ipv4=["192.168.1.20"],
+                    mac="aa:bb:cc:dd:ee:ff",
+                    is_up=True,
+                    is_virtual=False,
+                ),
+                HostAdapter(
+                    name="VMware Network Adapter VMnet8",
+                    ipv4=["192.168.92.1"],
+                    mac="00:50:56:c0:00:08",
+                    is_up=True,
+                    is_virtual=True,
+                ),
+            ],
+        )

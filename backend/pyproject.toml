@@ -1,0 +1,40 @@
+[project]
+name = "vm-manager-backend"
+version = "0.1.0"
+description = "Lokale backend voor VM Manager: betere interface voor VMware Workstation Pro"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi[standard]>=0.165.2",
+    "httpx>=0.29.0",
+    "keyring>=25.7.0",
+    "psutil>=7.2.2",
+    "pydantic-settings>=2.16.4",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "respx>=0.23.1",
+    "ruff>=0.17.6",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "S"]
+ignore = ["S101"]  # assert is prima in tests
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S"]

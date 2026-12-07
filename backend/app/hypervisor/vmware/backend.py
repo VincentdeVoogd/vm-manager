@@ -1,0 +1,286 @@
+"""VMwareBackend: combineert vmrest, .vmx-bestanden en de VMware-netwerkconfig."""
+
+from __future__ import annotations
+
+import asyncio
+import ipaddress
+import logging
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from app.hypervisor.base import (
+    HypervisorBackend,
+    HypervisorError,
+    HypervisorUnavailable,
+    VMNotFound,
+)
+from app.hypervisor.vmware.netconfig import NatConfig, VMwareNetConfig
+from app.hypervisor.vmware.vmrest import VmrestClient, VmrestVM, VmrestVmnet
+from app.hypervisor.vmware.vmx import VmxAdapter, adapters_from_vmx, guest_info, read_vmx
+from app.models import (
+    Adapter,
+    HostInfo,
+    Network,
+    NetworkType,
+    PowerState,
+    VMDetail,
+    VMSummary,
+)
+from app.services.host import host_adapters, host_basics
+from app.services.ip_resolver import IpResolver, normalize_mac
+from app.services.network_map import NetworkDef, build_networks
+
+log = logging.getLogger(__name__)
+
+_POWER_MAP = {
+    "poweredon": PowerState.ON,
+    "poweredoff": PowerState.OFF,
+    "suspended": PowerState.SUSPENDED,
+    "paused": PowerState.PAUSED,
+}
+_VMREST_TYPE_MAP = {
+    "nat": NetworkType.NAT,
+    "hostonly": NetworkType.HOST_ONLY,
+    "bridged": NetworkType.BRIDGED,
+}
+
+
+def _vmnet_label(vmnet_id: str) -> str:
+    return "VMnet" + vmnet_id.removeprefix("vmnet")
+
+
+@dataclass
+class _NetContext:
+    """Alles wat nodig is om adapters aan netwerken te koppelen, één keer per request."""
+
+    defs: dict[str, NetworkDef]
+    nat: NatConfig | None
+    lan_names: dict[str, str]
+    resolver: IpResolver
+    vmnet_types: dict[str, NetworkType] = field(default_factory=dict)
+
+    def network_for(self, a: VmxAdapter) -> tuple[str, str, NetworkType]:
+        """(network_id, naam, type) voor een adapter uit de .vmx."""
+        match a.connection_type:
+            case "bridged":
+                vmnet = "vmnet0"
+            case "nat":
+                vmnet = self.nat.device if self.nat else "vmnet8"
+            case "hostonly":
+                vmnet = "vmnet1"
+            case "pvn":
+                pvn = a.pvn_id or "?"
+                return f"lan:{pvn}", self.lan_names.get(pvn, "LAN segment"), NetworkType.LAN_SEGMENT
+            case _:  # "custom" en onbekende types
+                vmnet = a.vnet or "vmnet0"
+        if d := self.defs.get(vmnet):
+            return d.id, d.name, d.type
+        return vmnet, _vmnet_label(vmnet), NetworkType.CUSTOM
+
+
+class VMwareBackend(HypervisorBackend):
+    name = "vmware"
+
+    def __init__(self, vmrest: VmrestClient, netconfig: VMwareNetConfig) -> None:
+        self.vmrest = vmrest
+        self.netconfig = netconfig
+
+    async def close(self) -> None:
+        await self.vmrest.close()
+
+    # ---------- helpers ----------
+
+    @staticmethod
+    def _safe_vmx_path(vm: VmrestVM) -> Path:
+        """Alleen .vmx-bestanden die vmrest zelf teruggeeft, en echt een .vmx."""
+        path = Path(vm.path)
+        if path.suffix.lower() != ".vmx" or not path.is_absolute():
+            raise HypervisorError(f"Onverwacht VM-pad van vmrest voor {vm.id}")
+        return path
+
+    def _read_vmx(self, vm: VmrestVM) -> dict[str, str]:
+        try:
+            return read_vmx(self._safe_vmx_path(vm))
+        except OSError as exc:
+            log.warning("Kan .vmx van %s niet lezen: %s", vm.id, exc)
+            return {}
+
+    async def _power(self, vm_id: str) -> PowerState:
+        try:
+            power = await self.vmrest.get_power(vm_id)
+        except HypervisorUnavailable:
+            raise
+        except HypervisorError:
+            return PowerState.UNKNOWN
+        return _POWER_MAP.get(power.power_state.lower(), PowerState.UNKNOWN)
+
+    async def _tools_ips(self, vm_id: str) -> dict[str, str] | None:
+        """MAC → eerste IPv4 volgens VMware Tools; None als Tools niet antwoordt."""
+        try:
+            nic_ips = await self.vmrest.get_nic_ips(vm_id)
+        except HypervisorUnavailable:
+            raise
+        except (HypervisorError, ValueError):
+            return None
+        result: dict[str, str] = {}
+        for nic in nic_ips.nics:
+            for ip in nic.ip:
+                try:
+                    addr = ipaddress.ip_interface(ip).ip
+                except ValueError:
+                    continue
+                if addr.version == 4:
+                    result[normalize_mac(nic.mac)] = str(addr)
+                    break
+        return result
+
+    async def _find_vm(self, vm_id: str) -> VmrestVM:
+        for vm in await self.vmrest.list_vms():
+            if vm.id == vm_id:
+                return vm
+        raise VMNotFound(vm_id)
+
+    async def _net_context(self) -> _NetContext:
+        nat = self.netconfig.nat()
+        dhcp_subnets = self.netconfig.dhcp_subnets()
+        try:
+            vmnets = await self.vmrest.list_vmnets()
+        except HypervisorUnavailable:
+            raise
+        except HypervisorError:
+            vmnets = []
+            log.warning("vmrest /vmnet faalde; netwerken alleen uit config-bestanden")
+
+        defs: dict[str, NetworkDef] = {
+            "vmnet0": NetworkDef(id="vmnet0", name="Bridged (VMnet0)", type=NetworkType.BRIDGED)
+        }
+        for v in vmnets:
+            defs[v.name.lower()] = self._def_from_vmrest(v, nat)
+        # Aanvullen/terugvallen op vmnetdhcp.conf en vmnetnat.conf
+        for vmnet, sub in dhcp_subnets.items():
+            d = defs.get(vmnet)
+            if d is None:
+                is_nat = nat is not None and nat.device == vmnet
+                d = defs[vmnet] = NetworkDef(
+                    id=vmnet,
+                    name=_vmnet_label(vmnet),
+                    type=NetworkType.NAT if is_nat else NetworkType.HOST_ONLY,
+                )
+            d.subnet = d.subnet or sub.subnet
+            d.netmask = d.netmask or sub.netmask
+            d.dhcp = True
+        if nat and nat.device in defs:
+            d = defs[nat.device]
+            d.type = NetworkType.NAT
+            d.gateway = nat.gateway
+            d.subnet = d.subnet or nat.subnet
+            d.netmask = d.netmask or nat.netmask
+
+        mac_to_ip: dict[str, str] = {}
+        dhcp_vmnets = [d.id for d in defs.values() if d.dhcp]
+        results = await asyncio.gather(
+            *(self.vmrest.get_mac_to_ip(v) for v in dhcp_vmnets), return_exceptions=True
+        )
+        for res in results:
+            if isinstance(res, HypervisorUnavailable):
+                raise res
+            if isinstance(res, list):
+                mac_to_ip.update({normalize_mac(m.mac): m.ip for m in res})
+
+        return _NetContext(
+            defs=defs,
+            nat=nat,
+            lan_names=self.netconfig.lan_segment_names(),
+            resolver=IpResolver(leases=self.netconfig.leases(), mac_to_ip=mac_to_ip),
+        )
+
+    @staticmethod
+    def _def_from_vmrest(v: VmrestVmnet, nat: NatConfig | None) -> NetworkDef:
+        vmnet = v.name.lower()
+        net_type = _VMREST_TYPE_MAP.get(v.type.lower(), NetworkType.CUSTOM)
+        if nat and nat.device == vmnet:
+            net_type = NetworkType.NAT
+        label = _vmnet_label(vmnet)
+        name = {
+            NetworkType.NAT: f"NAT ({label})",
+            NetworkType.BRIDGED: f"Bridged ({label})",
+            NetworkType.HOST_ONLY: f"Host-only ({label})",
+        }.get(net_type, label)
+        return NetworkDef(
+            id=vmnet, name=name, type=net_type, subnet=v.subnet, netmask=v.mask, dhcp=v.dhcp
+        )
+
+    async def _detail(self, vm: VmrestVM, ctx: _NetContext) -> VMDetail:
+        vmx = await asyncio.to_thread(self._read_vmx, vm)
+        power = await self._power(vm.id)
+        tools_ips = await self._tools_ips(vm.id) if power == PowerState.ON else None
+        name, guest_os, cpus, memory = guest_info(vmx)
+
+        adapters = []
+        for a in adapters_from_vmx(vmx):
+            net_id, net_name, net_type = ctx.network_for(a)
+            adapters.append(
+                Adapter(
+                    index=a.index,
+                    network_id=net_id,
+                    network_name=net_name,
+                    network_type=net_type,
+                    mac=a.mac,
+                    connected_at_power_on=a.start_connected,
+                    device=a.device,
+                    ip=ctx.resolver.resolve(a.mac, tools_ips),
+                )
+            )
+        return VMDetail(
+            id=vm.id,
+            name=name or Path(vm.path).stem,
+            power_state=power,
+            guest_os=guest_os,
+            cpus=cpus,
+            memory_mb=memory,
+            path=vm.path,
+            tools_running=(tools_ips is not None) if power == PowerState.ON else None,
+            adapters=adapters,
+        )
+
+    # ---------- publieke API ----------
+
+    async def list_vms(self) -> list[VMSummary]:
+        vms = await self.vmrest.list_vms()
+
+        async def summary(vm: VmrestVM) -> VMSummary:
+            vmx = await asyncio.to_thread(self._read_vmx, vm)
+            name, guest_os, cpus, memory = guest_info(vmx)
+            return VMSummary(
+                id=vm.id,
+                name=name or Path(vm.path).stem,
+                power_state=await self._power(vm.id),
+                guest_os=guest_os,
+                cpus=cpus,
+                memory_mb=memory,
+            )
+
+        result = await asyncio.gather(*(summary(vm) for vm in vms))
+        return sorted(result, key=lambda v: v.name.lower())
+
+    async def get_vm(self, vm_id: str) -> VMDetail:
+        vm = await self._find_vm(vm_id)
+        return await self._detail(vm, await self._net_context())
+
+    async def list_networks(self) -> list[Network]:
+        vms, ctx = await asyncio.gather(self.vmrest.list_vms(), self._net_context())
+        details = await asyncio.gather(*(self._detail(vm, ctx) for vm in vms))
+        return build_networks(list(ctx.defs.values()), list(details))
+
+    async def get_host_info(self) -> HostInfo:
+        hostname, os_name = host_basics()
+        reachable, adapters = await asyncio.gather(
+            self.vmrest.ping(), asyncio.to_thread(host_adapters)
+        )
+        return HostInfo(
+            hostname=hostname,
+            os=os_name,
+            hypervisor=self.name,
+            hypervisor_reachable=reachable,
+            adapters=adapters,
+        )
