@@ -55,6 +55,7 @@ class Settings(BaseSettings):
     vmrest_password: SecretStr | None = None
     vmrest_timeout: float = 10.0
     vmrest_autostart: bool = False
+    vmrun_timeout: float = 120.0
 
     # Beveiliging van de lokale API
     api_token: SecretStr | None = None

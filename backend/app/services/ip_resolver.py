@@ -30,7 +30,7 @@ class IpResolver:
     def resolve(
         self,
         mac: str | None,
-        tools_ips: dict[str, str] | None = None,
+        tools_ips: dict[str, str | None] | None = None,
         network: ipaddress.IPv4Network | None = None,
     ) -> IpInfo:
         """``network`` = subnet van het netwerk waar de adapter nu aan hangt. Leases en
@@ -42,6 +42,7 @@ class IpResolver:
 
         if tools_ips and (ip := tools_ips.get(mac)):
             return IpInfo(address=ip, source=IpSource.TOOLS)
+        tools_without_ipv4 = tools_ips is not None and mac in tools_ips
 
         def in_network(ip: str) -> bool:
             try:
@@ -61,6 +62,11 @@ class IpResolver:
         if (ip := self.mac_to_ip.get(mac)) and in_network(ip):
             return IpInfo(address=ip, source=IpSource.MAC_TO_IP)
 
+        if tools_without_ipv4:
+            return IpInfo(
+                detail="VMware Tools draait, maar de gast heeft op deze adapter geen IPv4-adres "
+                "(geen DHCP op dit netwerk en geen statisch IP ingesteld?)"
+            )
         if stale_lease:
             return IpInfo(
                 detail=f"Onbekend: oude lease {stale_lease.ip} hoort bij een ander netwerk"

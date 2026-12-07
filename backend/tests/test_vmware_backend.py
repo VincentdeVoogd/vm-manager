@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import shutil
 from pathlib import Path
 
@@ -7,11 +8,18 @@ import httpx
 import pytest
 import respx
 
-from app.hypervisor.base import HypervisorError, HypervisorUnavailable, VMNotFound
+from app.hypervisor.base import (
+    ActionFailed,
+    ActionNotAllowed,
+    HypervisorError,
+    HypervisorUnavailable,
+    VMNotFound,
+)
 from app.hypervisor.vmware.backend import VMwareBackend
 from app.hypervisor.vmware.netconfig import VMwareNetConfig
 from app.hypervisor.vmware.vmrest import VmrestClient
-from app.models import IpSource, NetworkType, PowerState
+from app.hypervisor.vmware.vmrun import Vmrun, VmrunError
+from app.models import IpSource, NetworkType, PowerAction, PowerState
 
 BASE = "http://127.0.0.1:8697/api"
 ROUTER, KALI, ENC = "ROUTERID0001", "KALIID000001", "ENCRYPTED001"
@@ -46,6 +54,8 @@ def mock_vmrest(vm_dir: Path):
             json={
                 "nics": [
                     {"mac": "00:0c:29:cc:00:01", "ip": ["fe80::1/64", "10.2.0.10/24"]},
+                    # Echt formaat van vmrest 1.3.1: adapter met alleen IPv6 link-local
+                    {"mac": "00:0c:29:cc:00:02", "ip": ["fe80::2/64"]},
                 ]
             }
         )
@@ -110,6 +120,8 @@ async def test_get_vm_adapters_and_ip_sources(backend, mock_vmrest) -> None:
     assert kali.adapters[0].ip.address == "10.2.0.10"
     assert kali.adapters[0].ip.source == IpSource.TOOLS
     assert kali.adapters[1].network_type == NetworkType.BRIDGED
+    assert kali.adapters[1].ip.address is None
+    assert "geen IPv4" in (kali.adapters[1].ip.detail or "")
 
 
 async def test_encrypted_vm_has_no_guessed_adapters(backend, mock_vmrest) -> None:
@@ -182,3 +194,128 @@ async def test_rejects_non_vmx_path(backend, tmp_path) -> None:
         m.get("/vms/EVIL/power").respond(json={"power_state": "poweredOff"})
         with pytest.raises(HypervisorError, match="Onverwacht VM-pad"):
             await backend.list_vms()
+
+
+# ---------- Mijlpaal 2: power-acties ----------
+
+
+class FakeVmrun(Vmrun):
+    """Neemt vmrun-commando's op i.p.v. ze uit te voeren."""
+
+    def __init__(self, running: list[Path] | None = None, fail: str | None = None) -> None:
+        super().__init__(Path("vmrun.exe"))
+        self.calls: list[tuple[str, ...]] = []
+        self.running = running or []
+        self.fail = fail
+
+    def _run_sync(self, *args: str) -> str:
+        self.calls.append(args)
+        if self.fail and args[0] != "list":
+            raise VmrunError(self.fail)
+        if args[0] == "list":
+            lines = [f"Total running VMs: {len(self.running)}", *map(str, self.running)]
+            return "\n".join(lines)
+        return ""
+
+
+@pytest.fixture
+async def backend_vmrun(fixtures: Path, vm_dir: Path):
+    vmrun = FakeVmrun(running=[vm_dir / "encrypted.vmx"])
+    b = VMwareBackend(VmrestClient(BASE, ("u", "p")), VMwareNetConfig(fixtures, fixtures), vmrun)
+    yield b, vmrun
+    await b.close()
+
+
+async def test_power_via_vmrest_sends_plain_body(backend, mock_vmrest) -> None:
+    mock_vmrest.get(f"/vms/{KALI}/power").respond(json={"power_state": "poweredOff"})
+    put = mock_vmrest.put(f"/vms/{KALI}/power").respond(json={"power_state": "poweredOn"})
+    await backend.power(KALI, PowerAction.START)
+    request = put.calls.last.request
+    assert request.content == b"on"
+    assert request.headers["content-type"] == "application/vnd.vmware.vmw.rest-v1+json"
+
+
+async def test_power_returns_new_state(backend, mock_vmrest) -> None:
+    put = mock_vmrest.put(f"/vms/{KALI}/power").respond(json={"power_state": "paused"})
+    # Na de PUT vraagt de backend de status opnieuw op.
+    mock_vmrest.get(f"/vms/{KALI}/power").side_effect = [
+        httpx.Response(200, json={"power_state": "poweredOn"}),
+        httpx.Response(200, json={"power_state": "paused"}),
+    ]
+    result = await backend.power(KALI, PowerAction.PAUSE)
+    assert put.calls.last.request.content == b"pause"
+    assert result.power_state == PowerState.PAUSED
+
+
+async def test_invalid_transition_does_not_call_vmware(backend, mock_vmrest) -> None:
+    put = mock_vmrest.put(f"/vms/{KALI}/power")
+    with pytest.raises(ActionNotAllowed):
+        await backend.power(KALI, PowerAction.START)  # staat al aan
+    assert not put.called
+
+
+async def test_shutdown_without_tools_gives_hint(backend, mock_vmrest) -> None:
+    mock_vmrest.put(f"/vms/{ROUTER}/power").respond(
+        500, json={"Code": 125, "Message": "VMware Tools are not running"}
+    )
+    with pytest.raises(ActionFailed, match="VMware Tools") as info:
+        await backend.power(ROUTER, PowerAction.SHUTDOWN)
+    assert "Forceer uit" in str(info.value)
+
+
+async def test_encrypted_vm_status_via_vmrun(backend_vmrun, mock_vmrest) -> None:
+    b, vmrun = backend_vmrun
+    vms = {v.id: v for v in await b.list_vms()}
+    assert vms[ENC].power_state == PowerState.ON  # vmrest weigerde, vmrun list zegt 'aan'
+    assert sum(1 for c in vmrun.calls if c[0] == "list") == 1  # één keer per request
+
+
+async def test_encrypted_vm_suspended_via_vmss(backend_vmrun, mock_vmrest, vm_dir) -> None:
+    b, vmrun = backend_vmrun
+    vmrun.running = []
+    (vm_dir / "encrypted-abc123.vmss").write_bytes(b"")
+    assert (await b.get_vm(ENC)).power_state == PowerState.SUSPENDED
+
+
+async def test_encrypted_vm_actions_use_vmrun(backend_vmrun, mock_vmrest, vm_dir) -> None:
+    b, vmrun = backend_vmrun
+    put = mock_vmrest.put(f"/vms/{ENC}/power")
+    await b.power(ENC, PowerAction.POWER_OFF)
+    assert ("stop", str(vm_dir / "encrypted.vmx"), "hard") in vmrun.calls
+    assert not put.called
+
+
+async def test_encrypted_vm_failure_explains(backend_vmrun, mock_vmrest) -> None:
+    b, vmrun = backend_vmrun
+    vmrun.fail = "The virtual machine is encrypted"
+    with pytest.raises(ActionFailed, match="versleutelde VM"):
+        await b.power(ENC, PowerAction.SUSPEND)
+    # Nooit een wachtwoord (-vp) meegeven
+    assert all("-vp" not in c for c in vmrun.calls)
+
+
+async def test_start_with_gui_uses_vmrun(backend_vmrun, mock_vmrest, vm_dir) -> None:
+    b, vmrun = backend_vmrun
+    mock_vmrest.get(f"/vms/{KALI}/power").respond(json={"power_state": "poweredOff"})
+    put = mock_vmrest.put(f"/vms/{KALI}/power")
+    await b.power(KALI, PowerAction.START, gui=True)
+    assert ("start", str(vm_dir / "kali.vmx"), "gui") in vmrun.calls
+    assert not put.called
+
+
+async def test_one_action_at_a_time(backend, mock_vmrest) -> None:
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_put(request):
+        started.set()
+        await release.wait()
+        return httpx.Response(200, json={"power_state": "paused"})
+
+    mock_vmrest.put(f"/vms/{KALI}/power").mock(side_effect=slow_put)
+    first = asyncio.create_task(backend.power(KALI, PowerAction.PAUSE))
+    await started.wait()
+    with pytest.raises(ActionNotAllowed, match="al een actie"):
+        await backend.power(KALI, PowerAction.PAUSE)
+    release.set()
+    await first

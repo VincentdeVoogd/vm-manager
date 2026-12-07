@@ -13,6 +13,8 @@ from fastapi.responses import JSONResponse
 
 from app.config import Settings
 from app.hypervisor.base import (
+    ActionFailed,
+    ActionNotAllowed,
     HypervisorBackend,
     HypervisorError,
     HypervisorUnavailable,
@@ -33,6 +35,7 @@ def build_backend(settings: Settings) -> HypervisorBackend:
     from app.hypervisor.vmware.backend import VMwareBackend
     from app.hypervisor.vmware.netconfig import VMwareNetConfig
     from app.hypervisor.vmware.vmrest import VmrestClient
+    from app.hypervisor.vmware.vmrun import Vmrun
 
     credentials = settings.vmrest_credentials()
     if credentials is None:
@@ -44,6 +47,7 @@ def build_backend(settings: Settings) -> HypervisorBackend:
     return VMwareBackend(
         VmrestClient(settings.vmrest_url, credentials, timeout=settings.vmrest_timeout),
         VMwareNetConfig(settings.vmware_data_dir, settings.vmware_user_dir),
+        Vmrun(settings.vmrun_path, timeout=settings.vmrun_timeout),
     )
 
 
@@ -90,6 +94,16 @@ def create_app(
     @app.exception_handler(VMNotFound)
     async def _not_found(_: Request, exc: VMNotFound) -> JSONResponse:
         return JSONResponse(status_code=404, content={"detail": str(exc)})
+
+    @app.exception_handler(ActionNotAllowed)
+    async def _not_allowed(_: Request, exc: ActionNotAllowed) -> JSONResponse:
+        return JSONResponse(
+            status_code=409, content={"detail": str(exc), "code": "action_not_allowed"}
+        )
+
+    @app.exception_handler(ActionFailed)
+    async def _failed(_: Request, exc: ActionFailed) -> JSONResponse:
+        return JSONResponse(status_code=409, content={"detail": str(exc), "code": "action_failed"})
 
     @app.exception_handler(HypervisorError)
     async def _hypervisor_error(_: Request, exc: HypervisorError) -> JSONResponse:

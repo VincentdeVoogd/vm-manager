@@ -36,6 +36,17 @@ vmrest zelf als het nog niet draait.
 | `GET /api/vms/{id}` | detail met adapters, netwerk en IP (+ bron) |
 | `GET /api/networks` | Netwerkkaart: netwerken met VM's, subnet, DHCP, internet, waarschuwing |
 | `GET /api/host` | hostnaam, OS, fysieke adapters, vmrest bereikbaar? |
+| `POST /api/vms/{id}/power` | body `{"action": "...", "gui": false}` → nieuwe status |
+
+Acties (mijlpaal 2): `start`, `shutdown` (netjes, vereist VMware Tools), `poweroff`
+(forceer uit), `suspend`, `pause`, `resume`. Met `"gui": true` opent `start` de VM ook in
+het Workstation-venster (via vmrun).
+
+- **409** `action_not_allowed`: past niet bij de toestand (bv. starten terwijl hij aan staat),
+  of er loopt al een actie op die VM.
+- **409** `action_failed`: VMware weigerde (bv. netjes afsluiten zonder Tools), met tip.
+- Versleutelde VM's (vTPM): vmrest weigert die; status komt dan uit `vmrun list` (+ `.vmss`
+  voor suspend) en acties gaan via vmrun. Het VM-wachtwoord geeft de backend nooit mee.
 
 ## Testen
 

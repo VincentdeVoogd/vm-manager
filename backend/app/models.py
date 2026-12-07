@@ -19,6 +19,23 @@ class PowerState(StrEnum):
     UNKNOWN = "unknown"
 
 
+class PowerAction(StrEnum):
+    START = "start"  # aanzetten (of hervatten na suspend)
+    SHUTDOWN = "shutdown"  # netjes afsluiten via het gast-OS (VMware Tools nodig)
+    POWER_OFF = "poweroff"  # forceer uit (stekker eruit)
+    SUSPEND = "suspend"
+    PAUSE = "pause"
+    RESUME = "resume"  # hervatten na pauze
+
+
+class PowerRequest(BaseModel):
+    action: PowerAction
+    gui: bool = Field(
+        default=False,
+        description="Alleen bij start: open de VM ook in het VMware Workstation-venster",
+    )
+
+
 class NetworkType(StrEnum):
     BRIDGED = "bridged"  # VMnet0: VM zit rechtstreeks op het fysieke (thuis)netwerk
     NAT = "nat"  # internet via NAT van de host

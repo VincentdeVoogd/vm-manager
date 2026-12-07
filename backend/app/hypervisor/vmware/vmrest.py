@@ -68,6 +68,29 @@ class VmrestNicIps(_Model):
     nics: list[VmrestNicIp] = Field(default_factory=list)
 
 
+class VmrestError(HypervisorError):
+    """Fout van vmrest, met VMware's eigen code en bericht (bv. 110 = VM versleuteld)."""
+
+    def __init__(self, message: str, code: int | None = None) -> None:
+        super().__init__(message)
+        self.code = code
+
+    @classmethod
+    def from_response(cls, response: httpx.Response, what: str) -> VmrestError:
+        code, msg = None, None
+        try:
+            body = response.json()
+            code, msg = body.get("Code"), body.get("Message")
+        except (ValueError, AttributeError):
+            pass
+        text = f"vmrest gaf fout {response.status_code} op {what}"
+        return cls(f"{text}: {msg}" if msg else text, code if isinstance(code, int) else None)
+
+
+# vmrest-code voor "The virtual machine is encrypted, please provide password for it."
+VMREST_CODE_ENCRYPTED = 110
+
+
 class VmrestClient:
     def __init__(
         self,
@@ -87,9 +110,25 @@ class VmrestClient:
     async def close(self) -> None:
         await self._client.aclose()
 
-    async def _get(self, path: str, *, vm_id: str | None = None) -> object:
+    async def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        vm_id: str | None = None,
+        content: str | None = None,
+        timeout: float | None = None,
+    ) -> object:
+        extra: dict[str, object] = {}
+        if content is not None:
+            extra["content"] = content
+            extra["headers"] = {"Content-Type": ACCEPT}
+        if timeout is not None:
+            extra["timeout"] = timeout
         try:
-            response = await self._client.get(path)
+            response = await self._client.request(method, path, **extra)  # type: ignore[arg-type]
+        except httpx.TimeoutException as exc:
+            raise HypervisorError(f"vmrest antwoordde niet op tijd ({method} {path})") from exc
         except httpx.TransportError as exc:
             raise HypervisorUnavailable(
                 "vmrest is niet bereikbaar. Start 'vmrest.exe' "
@@ -104,8 +143,11 @@ class VmrestClient:
         if response.is_error:
             # Bericht van vmrest wel loggen (helpt debuggen), maar nooit de credentials.
             log.debug("vmrest %s → %s: %s", path, response.status_code, response.text[:300])
-            raise HypervisorError(f"vmrest gaf fout {response.status_code} op {path}")
-        return response.json()
+            raise VmrestError.from_response(response, f"{method} {path}")
+        return response.json() if response.content else None
+
+    async def _get(self, path: str, *, vm_id: str | None = None) -> object:
+        return await self._request("GET", path, vm_id=vm_id)
 
     async def ping(self) -> bool:
         try:
@@ -130,3 +172,13 @@ class VmrestClient:
 
     async def get_mac_to_ip(self, vmnet: str) -> list[VmrestMacToIp]:
         return VmrestMacToIps.model_validate(await self._get(f"/vmnet/{vmnet}/mactoip")).mactoips
+
+    async def set_power(self, vm_id: str, operation: str) -> VmrestPower:
+        """PUT /vms/{id}/power met als body: on, off, shutdown, suspend, pause of unpause.
+
+        Aan/uit kan even duren (shutdown wacht op het gast-OS), dus een ruimere timeout.
+        """
+        data = await self._request(
+            "PUT", f"/vms/{vm_id}/power", vm_id=vm_id, content=operation, timeout=180.0
+        )
+        return VmrestPower.model_validate(data)

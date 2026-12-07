@@ -13,11 +13,13 @@ from app.models import (
     IpSource,
     Network,
     NetworkType,
+    PowerAction,
     PowerState,
     VMDetail,
     VMSummary,
 )
 from app.services.network_map import NetworkDef, build_networks
+from app.services.power import check_transition, state_after
 
 _NETWORKS = [
     NetworkDef("vmnet0", "Bridged (VMnet0)", NetworkType.BRIDGED),
@@ -134,6 +136,16 @@ class FakeBackend(HypervisorBackend):
         if vm_id not in self._vms:
             raise VMNotFound(vm_id)
         return deepcopy(self._vms[vm_id])
+
+    async def power(self, vm_id: str, action: PowerAction, *, gui: bool = False) -> VMSummary:
+        vm = self._vms.get(vm_id)
+        if vm is None:
+            raise VMNotFound(vm_id)
+        check_transition(vm.power_state, action)
+        vm.power_state = state_after(action)
+        if vm.power_state != PowerState.ON:
+            vm.tools_running = None
+        return VMSummary.model_validate(vm.model_dump())
 
     async def list_networks(self) -> list[Network]:
         return build_networks(_NETWORKS, list(self._vms.values()))

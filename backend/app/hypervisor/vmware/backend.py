@@ -9,6 +9,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from app.hypervisor.base import (
+    ActionFailed,
+    ActionNotAllowed,
     HypervisorBackend,
     HypervisorError,
     HypervisorUnavailable,
@@ -16,6 +18,7 @@ from app.hypervisor.base import (
 )
 from app.hypervisor.vmware.netconfig import NatConfig, VMwareNetConfig
 from app.hypervisor.vmware.vmrest import VmrestClient, VmrestVM, VmrestVmnet
+from app.hypervisor.vmware.vmrun import Vmrun, normalize_path
 from app.hypervisor.vmware.vmx import (
     VmxAdapter,
     adapters_from_vmx,
@@ -28,6 +31,7 @@ from app.models import (
     HostInfo,
     Network,
     NetworkType,
+    PowerAction,
     PowerState,
     VMDetail,
     VMSummary,
@@ -35,6 +39,7 @@ from app.models import (
 from app.services.host import host_adapters, host_basics
 from app.services.ip_resolver import IpResolver, normalize_mac
 from app.services.network_map import NetworkDef, build_networks
+from app.services.power import check_transition
 
 log = logging.getLogger(__name__)
 
@@ -49,6 +54,38 @@ _VMREST_TYPE_MAP = {
     "hostonly": NetworkType.HOST_ONLY,
     "bridged": NetworkType.BRIDGED,
 }
+
+
+_VMREST_OPS = {
+    PowerAction.START: "on",
+    PowerAction.SHUTDOWN: "shutdown",
+    PowerAction.POWER_OFF: "off",
+    PowerAction.SUSPEND: "suspend",
+    PowerAction.PAUSE: "pause",
+    PowerAction.RESUME: "unpause",
+}
+
+
+class _RunningVMs:
+    """``vmrun list`` hoogstens één keer per request, en alleen als het nodig is."""
+
+    def __init__(self, vmrun: Vmrun | None) -> None:
+        self._vmrun = vmrun
+        self._task: asyncio.Task[set[str] | None] | None = None
+
+    async def _load(self) -> set[str] | None:
+        if self._vmrun is None:
+            return None
+        try:
+            return await self._vmrun.list_running()
+        except HypervisorError as exc:
+            log.warning("vmrun list faalde: %s", exc)
+            return None
+
+    async def get(self) -> set[str] | None:
+        if self._task is None:
+            self._task = asyncio.ensure_future(self._load())
+        return await self._task
 
 
 def _vmnet_label(vmnet_id: str) -> str:
@@ -96,9 +133,13 @@ class _NetContext:
 class VMwareBackend(HypervisorBackend):
     name = "vmware"
 
-    def __init__(self, vmrest: VmrestClient, netconfig: VMwareNetConfig) -> None:
+    def __init__(
+        self, vmrest: VmrestClient, netconfig: VMwareNetConfig, vmrun: Vmrun | None = None
+    ) -> None:
         self.vmrest = vmrest
         self.netconfig = netconfig
+        self.vmrun = vmrun
+        self._action_locks: dict[str, asyncio.Lock] = {}
 
     async def close(self) -> None:
         await self.vmrest.close()
@@ -120,25 +161,40 @@ class VMwareBackend(HypervisorBackend):
             log.warning("Kan .vmx van %s niet lezen: %s", vm.id, exc)
             return {}
 
-    async def _power(self, vm_id: str) -> PowerState:
+    async def _power(self, vm: VmrestVM, running: _RunningVMs) -> PowerState:
         try:
-            power = await self.vmrest.get_power(vm_id)
+            power = await self.vmrest.get_power(vm.id)
         except HypervisorUnavailable:
             raise
         except HypervisorError:
-            return PowerState.UNKNOWN
+            # bv. versleutelde VM (vmrest code 110): vraag het aan vmrun.
+            return await self._power_fallback(vm, running)
         return _POWER_MAP.get(power.power_state.lower(), PowerState.UNKNOWN)
 
-    async def _tools_ips(self, vm_id: str) -> dict[str, str] | None:
-        """MAC → eerste IPv4 volgens VMware Tools; None als Tools niet antwoordt."""
+    async def _power_fallback(self, vm: VmrestVM, running: _RunningVMs) -> PowerState:
+        """Status zonder vmrest: draait hij volgens ``vmrun list``? Zo niet, is er een
+        suspend-bestand (.vmss)? Pauze is zo niet te zien: dan tonen we 'aan'."""
+        running_paths = await running.get()
+        if running_paths is None:
+            return PowerState.UNKNOWN
+        path = self._safe_vmx_path(vm)
+        if normalize_path(path) in running_paths:
+            return PowerState.ON
+        has_vmss = await asyncio.to_thread(lambda: any(path.parent.glob("*.vmss")))
+        return PowerState.SUSPENDED if has_vmss else PowerState.OFF
+
+    async def _tools_ips(self, vm_id: str) -> dict[str, str | None] | None:
+        """MAC → eerste IPv4 volgens VMware Tools (None = Tools kent de adapter, maar die heeft
+        geen IPv4, bv. alleen IPv6 link-local). None als Tools niet antwoordt."""
         try:
             nic_ips = await self.vmrest.get_nic_ips(vm_id)
         except HypervisorUnavailable:
             raise
         except (HypervisorError, ValueError):
             return None
-        result: dict[str, str] = {}
+        result: dict[str, str | None] = {}
         for nic in nic_ips.nics:
+            result[normalize_mac(nic.mac)] = None
             for ip in nic.ip:
                 try:
                     addr = ipaddress.ip_interface(ip).ip
@@ -231,9 +287,11 @@ class VMwareBackend(HypervisorBackend):
             id=vmnet, name=name, type=net_type, subnet=v.subnet, netmask=v.mask, dhcp=v.dhcp
         )
 
-    async def _detail(self, vm: VmrestVM, ctx: _NetContext) -> VMDetail:
+    async def _detail(
+        self, vm: VmrestVM, ctx: _NetContext, running: _RunningVMs | None = None
+    ) -> VMDetail:
         vmx = await asyncio.to_thread(self._read_vmx, vm)
-        power = await self._power(vm.id)
+        power = await self._power(vm, running or _RunningVMs(self.vmrun))
         tools_ips = await self._tools_ips(vm.id) if power == PowerState.ON else None
         name, guest_os, cpus, memory = guest_info(vmx)
         encrypted = is_encrypted(vmx)
@@ -271,22 +329,22 @@ class VMwareBackend(HypervisorBackend):
 
     async def list_vms(self) -> list[VMSummary]:
         vms = await self.vmrest.list_vms()
-
-        async def summary(vm: VmrestVM) -> VMSummary:
-            vmx = await asyncio.to_thread(self._read_vmx, vm)
-            name, guest_os, cpus, memory = guest_info(vmx)
-            return VMSummary(
-                id=vm.id,
-                name=name or Path(vm.path).stem,
-                power_state=await self._power(vm.id),
-                guest_os=guest_os,
-                cpus=cpus,
-                memory_mb=memory,
-                encrypted=is_encrypted(vmx),
-            )
-
-        result = await asyncio.gather(*(summary(vm) for vm in vms))
+        running = _RunningVMs(self.vmrun)
+        result = await asyncio.gather(*(self._summary(vm, running) for vm in vms))
         return sorted(result, key=lambda v: v.name.lower())
+
+    async def _summary(self, vm: VmrestVM, running: _RunningVMs) -> VMSummary:
+        vmx = await asyncio.to_thread(self._read_vmx, vm)
+        name, guest_os, cpus, memory = guest_info(vmx)
+        return VMSummary(
+            id=vm.id,
+            name=name or Path(vm.path).stem,
+            power_state=await self._power(vm, running),
+            guest_os=guest_os,
+            cpus=cpus,
+            memory_mb=memory,
+            encrypted=is_encrypted(vmx),
+        )
 
     async def get_vm(self, vm_id: str) -> VMDetail:
         vm = await self._find_vm(vm_id)
@@ -294,8 +352,49 @@ class VMwareBackend(HypervisorBackend):
 
     async def list_networks(self) -> list[Network]:
         vms, ctx = await asyncio.gather(self.vmrest.list_vms(), self._net_context())
-        details = await asyncio.gather(*(self._detail(vm, ctx) for vm in vms))
+        running = _RunningVMs(self.vmrun)
+        details = await asyncio.gather(*(self._detail(vm, ctx, running) for vm in vms))
         return build_networks(list(ctx.defs.values()), list(details))
+
+    async def power(self, vm_id: str, action: PowerAction, *, gui: bool = False) -> VMSummary:
+        lock = self._action_locks.setdefault(vm_id, asyncio.Lock())
+        if lock.locked():
+            raise ActionNotAllowed("Er loopt al een actie op deze VM; wacht tot die klaar is")
+        async with lock:
+            vm = await self._find_vm(vm_id)
+            vmx_path = self._safe_vmx_path(vm)
+            encrypted = is_encrypted(await asyncio.to_thread(self._read_vmx, vm))
+            check_transition(await self._power(vm, _RunningVMs(self.vmrun)), action)
+
+            # vmrest kan geen GUI openen en weigert versleutelde VM's: dan vmrun.
+            use_vmrun = encrypted or (gui and action == PowerAction.START)
+            try:
+                if use_vmrun:
+                    await self._power_via_vmrun(vmx_path, action, gui=gui)
+                else:
+                    await self.vmrest.set_power(vm.id, _VMREST_OPS[action])
+            except HypervisorUnavailable:
+                raise
+            except HypervisorError as exc:
+                raise ActionFailed(_explain_failure(action, exc, encrypted=encrypted)) from exc
+            return await self._summary(vm, _RunningVMs(self.vmrun))
+
+    async def _power_via_vmrun(self, vmx: Path, action: PowerAction, *, gui: bool) -> None:
+        if self.vmrun is None:
+            raise HypervisorError("vmrun is niet geconfigureerd")
+        match action:
+            case PowerAction.START:
+                await self.vmrun.start(vmx, gui=gui)
+            case PowerAction.SHUTDOWN:
+                await self.vmrun.stop(vmx, hard=False)
+            case PowerAction.POWER_OFF:
+                await self.vmrun.stop(vmx, hard=True)
+            case PowerAction.SUSPEND:
+                await self.vmrun.suspend(vmx)
+            case PowerAction.PAUSE:
+                await self.vmrun.pause(vmx)
+            case PowerAction.RESUME:
+                await self.vmrun.unpause(vmx)
 
     async def get_host_info(self) -> HostInfo:
         hostname, os_name = host_basics()
@@ -309,3 +408,19 @@ class VMwareBackend(HypervisorBackend):
             hypervisor_reachable=reachable,
             adapters=adapters,
         )
+
+
+def _explain_failure(action: PowerAction, exc: HypervisorError, *, encrypted: bool) -> str:
+    """Fout van VMware + een praktische tip voor de gebruiker."""
+    message = f"'{action.value}' mislukt: {exc}"
+    if encrypted:
+        return (
+            f"{message}. Dit is een versleutelde VM: VMware vraagt dan het VM-wachtwoord. "
+            "Start of beheer hem in VMware Workstation zelf."
+        )
+    if action == PowerAction.SHUTDOWN:
+        return (
+            f"{message}. Netjes afsluiten vereist VMware Tools in de gast; "
+            "gebruik anders 'Forceer uit'."
+        )
+    return message

@@ -115,3 +115,13 @@ def test_optional_network_only_when_used_and_warning_only_when_connected() -> No
     assert set(nets) == {"vmnet0", "vmnet4"}  # vmnet6: optioneel en ongebruikt
     assert nets["vmnet0"].warning is None  # adapter niet verbonden
     assert nets["vmnet0"].vms[0].connected is False
+
+
+def test_tools_running_but_no_ipv4() -> None:
+    # Echt geval (Kali op VMnet5): Tools meldt alleen een IPv6 link-local-adres.
+    info = IpResolver(now=NOW).resolve(MAC, tools_ips={MAC: None})
+    assert info.address is None and info.source == IpSource.UNKNOWN
+    assert "geen IPv4" in (info.detail or "")
+    # Een geldige lease in het juiste netwerk wint nog steeds.
+    r = IpResolver({MAC: _lease(datetime(2026, 12, 7, 11, tzinfo=UTC))}, now=NOW)
+    assert r.resolve(MAC, {MAC: None}, NET).source == IpSource.DHCP_LEASE
