@@ -342,3 +342,87 @@ async def test_vmnet_cache_expires(fixtures, mock_vmrest) -> None:
         assert _vmnet_calls(mock_vmrest) == 2
     finally:
         await b.close()
+
+
+# ---------- console (VNC) ----------
+
+
+def _set_power(mock, vm_id: str, state: str) -> None:
+    mock.get(f"/vms/{vm_id}/power").respond(json={"power_state": state})
+
+
+async def test_enable_console_writes_vmx_with_backup(backend, mock_vmrest, vm_dir) -> None:
+    _set_power(mock_vmrest, KALI, "poweredOff")
+    vmx = vm_dir / "kali.vmx"
+    # Andere VM heeft al poort 5901
+    with (vm_dir / "router.vmx").open("a", encoding="utf-8") as f:
+        f.write('RemoteDisplay.vnc.enabled = "TRUE"\nRemoteDisplay.vnc.port = "5901"\n')
+    with vmx.open("a", encoding="utf-8") as f:
+        f.write('RemoteDisplay.vnc.key = "oud"\n')
+
+    info = await backend.enable_console(KALI)
+
+    assert info.enabled and info.local_only and info.password_known
+    assert info.port is not None and info.port != 5901
+    text = vmx.read_text(encoding="utf-8")
+    assert 'RemoteDisplay.vnc.ip = "127.0.0.1"' in text
+    assert "vnc.key" not in text  # oud versluierd wachtwoord weg
+    assert len(list(vm_dir.glob("kali.vmx.vmm-backup-*"))) == 1
+
+    detail = await backend.get_vm(KALI)
+    assert detail.console == info
+
+
+async def test_enable_console_keeps_existing_password(backend, mock_vmrest, vm_dir) -> None:
+    _set_power(mock_vmrest, KALI, "poweredOff")
+    with (vm_dir / "kali.vmx").open("a", encoding="utf-8") as f:
+        f.write('RemoteDisplay.vnc.password = "bestaand"\nRemoteDisplay.vnc.port = "5950"\n')
+    info = await backend.enable_console(KALI)
+    text = (vm_dir / "kali.vmx").read_text(encoding="utf-8")
+    assert 'RemoteDisplay.vnc.password = "bestaand"' in text
+    assert info.port == 5950
+
+
+async def test_enable_console_refuses_running_vm(backend, mock_vmrest, vm_dir) -> None:
+    before = (vm_dir / "kali.vmx").read_bytes()
+    with pytest.raises(ActionNotAllowed, match="uit staat"):
+        await backend.enable_console(KALI)
+    assert (vm_dir / "kali.vmx").read_bytes() == before
+    assert not list(vm_dir.glob("*.vmm-backup-*"))
+
+
+async def test_enable_console_refuses_suspended_vm(backend, mock_vmrest) -> None:
+    _set_power(mock_vmrest, KALI, "suspended")
+    with pytest.raises(ActionNotAllowed):
+        await backend.enable_console(KALI)
+
+
+async def test_enable_console_refuses_encrypted_vm(backend_vmrun, mock_vmrest, vm_dir) -> None:
+    with pytest.raises(ActionNotAllowed, match="Versleutelde"):
+        await backend_vmrun[0].enable_console(ENC)
+    assert not list(vm_dir.glob("*.vmm-backup-*"))
+
+
+async def test_disable_console(backend, mock_vmrest, vm_dir) -> None:
+    _set_power(mock_vmrest, KALI, "poweredOff")
+    await backend.enable_console(KALI)
+    info = await backend.disable_console(KALI)
+    assert info.enabled is False
+
+
+async def test_console_target(backend, mock_vmrest, vm_dir) -> None:
+    with (vm_dir / "kali.vmx").open("a", encoding="utf-8") as f:
+        f.write(
+            'RemoteDisplay.vnc.enabled = "TRUE"\nRemoteDisplay.vnc.port = "5907"\n'
+            'RemoteDisplay.vnc.password = "pw123456"\n'
+        )
+    target = await backend.console_target(KALI)
+    assert (target.host, target.port, target.password) == ("127.0.0.1", 5907, "pw123456")
+    _set_power(mock_vmrest, KALI, "poweredOff")
+    with pytest.raises(ActionNotAllowed, match="Start de VM"):
+        await backend.console_target(KALI)
+
+
+async def test_console_target_requires_vnc(backend, mock_vmrest) -> None:
+    with pytest.raises(ActionNotAllowed, match="VNC staat niet aan"):
+        await backend.console_target(KALI)

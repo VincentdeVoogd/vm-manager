@@ -12,6 +12,7 @@ from pathlib import Path
 from app.hypervisor.base import (
     ActionFailed,
     ActionNotAllowed,
+    ConsoleTarget,
     HypervisorBackend,
     HypervisorError,
     HypervisorUnavailable,
@@ -22,13 +23,17 @@ from app.hypervisor.vmware.vmrest import VmrestClient, VmrestVM, VmrestVmnet
 from app.hypervisor.vmware.vmrun import Vmrun, normalize_path
 from app.hypervisor.vmware.vmx import (
     VmxAdapter,
+    VmxWriteError,
     adapters_from_vmx,
     guest_info,
     is_encrypted,
     read_vmx,
+    vnc_config,
+    write_vmx_keys,
 )
 from app.models import (
     Adapter,
+    ConsoleInfo,
     HostInfo,
     Network,
     NetworkType,
@@ -37,6 +42,7 @@ from app.models import (
     VMDetail,
     VMSummary,
 )
+from app.services.console import generate_vnc_password, pick_vnc_port
 from app.services.host import host_adapters, host_basics
 from app.services.ip_resolver import IpResolver, normalize_mac
 from app.services.network_map import NetworkDef, build_networks
@@ -342,6 +348,7 @@ class VMwareBackend(HypervisorBackend):
             path=vm.path,
             tools_running=(tools_ips is not None) if power == PowerState.ON else None,
             adapters=adapters,
+            console=_console_info(vmx),
         )
 
     # ---------- publieke API ----------
@@ -376,10 +383,7 @@ class VMwareBackend(HypervisorBackend):
         return build_networks(list(ctx.defs.values()), list(details))
 
     async def power(self, vm_id: str, action: PowerAction, *, gui: bool = False) -> VMSummary:
-        lock = self._action_locks.setdefault(vm_id, asyncio.Lock())
-        if lock.locked():
-            raise ActionNotAllowed("Er loopt al een actie op deze VM; wacht tot die klaar is")
-        async with lock:
+        async with self._lock_for(vm_id):
             vm = await self._find_vm(vm_id)
             vmx_path = self._safe_vmx_path(vm)
             encrypted = is_encrypted(await asyncio.to_thread(self._read_vmx, vm))
@@ -415,6 +419,89 @@ class VMwareBackend(HypervisorBackend):
             case PowerAction.RESUME:
                 await self.vmrun.unpause(vmx)
 
+    # ---------- console (VNC) ----------
+
+    def _lock_for(self, vm_id: str) -> asyncio.Lock:
+        lock = self._action_locks.setdefault(vm_id, asyncio.Lock())
+        if lock.locked():
+            raise ActionNotAllowed("Er loopt al een actie op deze VM; wacht tot die klaar is")
+        return lock
+
+    async def _writable_vmx(self, vm: VmrestVM) -> tuple[Path, dict[str, str]]:
+        """Pad + inhoud van de .vmx, maar alleen als we die veilig mogen wijzigen."""
+        path = self._safe_vmx_path(vm)
+        vmx = await asyncio.to_thread(self._read_vmx, vm)
+        if not vmx:
+            raise ActionFailed("De .vmx kon niet gelezen worden")
+        if is_encrypted(vmx):
+            raise ActionNotAllowed(
+                "Versleutelde VM: de instellingen zitten versleuteld in de .vmx. "
+                "Zet VNC aan via VMware Workstation (VM Settings → Options → VNC Connections)."
+            )
+        state = await self._power(vm, _RunningVMs(self.vmrun))
+        if state != PowerState.OFF:
+            # Ook niet bij suspend: VMware schrijft de .vmx bij hervatten opnieuw weg.
+            raise ActionNotAllowed("De .vmx mag alleen gewijzigd worden als de VM uit staat")
+        return path, vmx
+
+    async def _taken_vnc_ports(self, except_id: str) -> set[int]:
+        vms = [vm for vm in await self.vmrest.list_vms() if vm.id != except_id]
+        vmxs = await asyncio.gather(*(asyncio.to_thread(self._read_vmx, vm) for vm in vms))
+        return {cfg.port for cfg in map(vnc_config, vmxs) if cfg.enabled and cfg.port}
+
+    async def _write(self, path: Path, updates: dict[str, str | None]) -> None:
+        try:
+            backup = await asyncio.to_thread(write_vmx_keys, path, updates)
+        except (OSError, VmxWriteError) as exc:
+            raise ActionFailed(f"De .vmx kon niet geschreven worden: {exc}") from exc
+        log.info("VNC-instellingen gewijzigd in %s (backup: %s)", path.name, backup.name)
+
+    async def enable_console(self, vm_id: str) -> ConsoleInfo:
+        async with self._lock_for(vm_id):
+            vm = await self._find_vm(vm_id)
+            path, vmx = await self._writable_vmx(vm)
+            current = vnc_config(vmx)
+
+            taken = await self._taken_vnc_ports(vm_id)
+            port = current.port
+            if port is None or port in taken:
+                port = await asyncio.to_thread(pick_vnc_port, taken)
+                if port is None:
+                    raise ActionFailed("Geen vrije VNC-poort tussen 5901 en 5999")
+
+            updates: dict[str, str | None] = {
+                "RemoteDisplay.vnc.enabled": "TRUE",
+                "RemoteDisplay.vnc.port": str(port),
+                # Zonder deze sleutel luistert VMware op 0.0.0.0 én [::] (zelf gemeten).
+                "RemoteDisplay.vnc.ip": "127.0.0.1",
+            }
+            if not current.password:
+                updates["RemoteDisplay.vnc.password"] = generate_vnc_password()
+                # Een oud, versluierd wachtwoord zou het nieuwe kunnen overschaduwen.
+                updates["RemoteDisplay.vnc.key"] = None
+            await self._write(path, updates)
+            return _console_info(await asyncio.to_thread(self._read_vmx, vm))
+
+    async def disable_console(self, vm_id: str) -> ConsoleInfo:
+        async with self._lock_for(vm_id):
+            vm = await self._find_vm(vm_id)
+            path, vmx = await self._writable_vmx(vm)
+            if vnc_config(vmx).enabled:
+                await self._write(path, {"RemoteDisplay.vnc.enabled": "FALSE"})
+            return _console_info(await asyncio.to_thread(self._read_vmx, vm))
+
+    async def console_target(self, vm_id: str) -> ConsoleTarget:
+        vm = await self._find_vm(vm_id)
+        vmx = await asyncio.to_thread(self._read_vmx, vm)
+        cfg = vnc_config(vmx)
+        if not cfg.enabled or cfg.port is None:
+            raise ActionNotAllowed("VNC staat niet aan voor deze VM")
+        state = await self._power(vm, _RunningVMs(self.vmrun))
+        if state not in (PowerState.ON, PowerState.PAUSED):
+            raise ActionNotAllowed("Start de VM eerst; de console werkt alleen als hij draait")
+        # We verbinden altijd via loopback, ook als VMware (verkeerd) op 0.0.0.0 luistert.
+        return ConsoleTarget(host="127.0.0.1", port=cfg.port, password=cfg.password)
+
     async def get_host_info(self) -> HostInfo:
         hostname, os_name = host_basics()
         reachable, adapters = await asyncio.gather(
@@ -427,6 +514,16 @@ class VMwareBackend(HypervisorBackend):
             hypervisor_reachable=reachable,
             adapters=adapters,
         )
+
+
+def _console_info(vmx: dict[str, str]) -> ConsoleInfo:
+    cfg = vnc_config(vmx)
+    return ConsoleInfo(
+        enabled=cfg.enabled,
+        port=cfg.port,
+        local_only=cfg.local_only,
+        password_known=cfg.password is not None,
+    )
 
 
 def _explain_failure(action: PowerAction, exc: HypervisorError, *, encrypted: bool) -> str:

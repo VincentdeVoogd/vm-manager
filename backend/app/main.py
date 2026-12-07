@@ -20,8 +20,9 @@ from app.hypervisor.base import (
     HypervisorUnavailable,
     VMNotFound,
 )
-from app.routers import host, networks, vms
+from app.routers import console, host, networks, vms
 from app.security import require_token
+from app.services.console import TicketStore
 
 log = logging.getLogger("vm_manager")
 
@@ -80,6 +81,8 @@ def create_app(
 
     app = FastAPI(title="VM Manager", version="0.1.0", lifespan=lifespan)
     app.state.api_token = settings.effective_api_token
+    app.state.console_tickets = TicketStore()
+    app.state.ws_allowed_origins = list(settings.cors_origins)
     if backend is not None:
         app.state.backend = backend
 
@@ -120,7 +123,9 @@ def create_app(
     api.include_router(vms.router)
     api.include_router(networks.router)
     api.include_router(host.router)
+    api.include_router(console.router)
     app.include_router(api)
+    app.include_router(console.ws_router)  # eigen controle: ticket + Origin
     return app
 
 

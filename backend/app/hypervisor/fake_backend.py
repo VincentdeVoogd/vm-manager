@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from copy import deepcopy
 
-from app.hypervisor.base import HypervisorBackend, VMNotFound
+from app.hypervisor.base import ActionNotAllowed, ConsoleTarget, HypervisorBackend, VMNotFound
 from app.models import (
     Adapter,
+    ConsoleInfo,
     HostAdapter,
     HostInfo,
     IpInfo,
@@ -90,6 +91,7 @@ def _default_vms() -> list[VMDetail]:
             memory_mb=2048,
             tools_running=True,
             path=r"C:\VMs\Kali - Attacker\Kali - Attacker.vmx",
+            console=ConsoleInfo(enabled=True, port=5901, local_only=True, password_known=True),
             adapters=[_adapter(0, "vmnet2", "00:0c:29:65:0c:e0", "10.0.2.10", T)],
         ),
         VMDetail(
@@ -112,6 +114,8 @@ def _default_vms() -> list[VMDetail]:
             memory_mb=4096,
             tools_running=None,
             path=r"C:\VMs\WazuhUbuntu\WazuhUbuntu.vmx",
+            # VNC aan zonder RemoteDisplay.vnc.ip: luistert op het hele netwerk.
+            console=ConsoleInfo(enabled=True, port=5902, local_only=False, password_known=True),
             adapters=[
                 _adapter(0, "vmnet1", "00:0c:29:aa:bb:01", "192.168.56.130", L),
                 _adapter(1, "lan:52-fake", "00:0c:29:aa:bb:02", None, U),
@@ -123,8 +127,19 @@ def _default_vms() -> list[VMDetail]:
 class FakeBackend(HypervisorBackend):
     name = "fake"
 
-    def __init__(self, vms: list[VMDetail] | None = None) -> None:
+    def __init__(
+        self,
+        vms: list[VMDetail] | None = None,
+        console_targets: dict[str, ConsoleTarget] | None = None,
+    ) -> None:
         self._vms = {vm.id: vm for vm in (vms if vms is not None else _default_vms())}
+        # Echte VNC-servers (bv. in tests) per VM-id; standaard heeft de nep-backend er geen.
+        self._console_targets = console_targets or {}
+
+    def _vm(self, vm_id: str) -> VMDetail:
+        if vm_id not in self._vms:
+            raise VMNotFound(vm_id)
+        return self._vms[vm_id]
 
     async def list_vms(self) -> list[VMSummary]:
         return sorted(
@@ -146,6 +161,32 @@ class FakeBackend(HypervisorBackend):
         if vm.power_state != PowerState.ON:
             vm.tools_running = None
         return VMSummary.model_validate(vm.model_dump())
+
+    async def enable_console(self, vm_id: str) -> ConsoleInfo:
+        vm = self._vm(vm_id)
+        if vm.power_state != PowerState.OFF:
+            raise ActionNotAllowed("De .vmx mag alleen gewijzigd worden als de VM uit staat")
+        used = {v.console.port for v in self._vms.values() if v.id != vm_id and v.console.enabled}
+        port = vm.console.port or next(p for p in range(5901, 6000) if p not in used)
+        vm.console = ConsoleInfo(enabled=True, port=port, local_only=True, password_known=True)
+        return vm.console.model_copy()
+
+    async def disable_console(self, vm_id: str) -> ConsoleInfo:
+        vm = self._vm(vm_id)
+        if vm.power_state != PowerState.OFF:
+            raise ActionNotAllowed("De .vmx mag alleen gewijzigd worden als de VM uit staat")
+        vm.console = vm.console.model_copy(update={"enabled": False})
+        return vm.console.model_copy()
+
+    async def console_target(self, vm_id: str) -> ConsoleTarget:
+        vm = self._vm(vm_id)
+        if not vm.console.enabled:
+            raise ActionNotAllowed("VNC staat niet aan voor deze VM")
+        if vm.power_state not in (PowerState.ON, PowerState.PAUSED):
+            raise ActionNotAllowed("Start de VM eerst; de console werkt alleen als hij draait")
+        if vm_id not in self._console_targets:
+            raise ActionNotAllowed("De nep-backend heeft geen echte VNC-server")
+        return self._console_targets[vm_id]
 
     async def list_networks(self) -> list[Network]:
         return build_networks(_NETWORKS, list(self._vms.values()))

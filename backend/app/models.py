@@ -81,12 +81,42 @@ class VMSummary(BaseModel):
     )
 
 
+class ConsoleInfo(BaseModel):
+    """Status van de VNC-console van een VM."""
+
+    enabled: bool = Field(description="VNC staat aan in de .vmx")
+    port: int | None = None
+    local_only: bool = Field(
+        default=False,
+        description="Luistert alleen op 127.0.0.1. False terwijl enabled = ook bereikbaar "
+        "vanaf het netwerk (VMware zonder RemoteDisplay.vnc.ip)",
+    )
+    password_known: bool = Field(
+        default=False, description="De backend kent het wachtwoord (anders vraagt de UI het)"
+    )
+
+
+class ConsoleEnableRequest(BaseModel):
+    # Expliciet bevestigen: deze actie wijzigt de .vmx (met backup).
+    confirm: bool = Field(description="Moet true zijn")
+
+
+class ConsoleSession(BaseModel):
+    """Eenmalige toegang tot de console-WebSocket."""
+
+    ws_path: str = Field(description="Pad van de WebSocket, met eenmalig ticket (30 s geldig)")
+    password: str | None = Field(
+        default=None, description="VNC-wachtwoord; None = de gebruiker moet het intypen"
+    )
+
+
 class VMDetail(VMSummary):
     path: str
     tools_running: bool | None = Field(
         default=None, description="None = onbekend (bv. VM staat uit)"
     )
     adapters: list[Adapter] = []
+    console: ConsoleInfo = ConsoleInfo(enabled=False)
 
 
 class NetworkMember(BaseModel):

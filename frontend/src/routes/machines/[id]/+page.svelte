@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { api, ApiError } from '#lib/api.ts';
+	import Console from '#lib/components/Console.svelte';
 	import {
 		ACTION_BUSY,
 		actionsFor,
@@ -113,27 +114,12 @@
 		{/if}
 
 		<div class="columns">
-			<section class="console" aria-label="Console">
-				<div class="console-bar">
-					<span>Console</span>
-					<span class="console-hint">volgt in mijlpaal 4 (VNC, schaalknop, muis vrij)</span>
-				</div>
-				<div class="screen">
-					{#if vm.power_state === 'off'}
-						<p>De VM staat uit.</p>
-						<button class="btn" disabled={busy !== null} onclick={() => run(actionsFor('off')[1])}
-							>Starten in VMware</button
-						>
-					{:else}
-						<p>Hier komt het scherm van de VM.</p>
-						<p class="small">Tot dan: open hem in VMware Workstation.</p>
-					{/if}
-				</div>
-				<div class="console-foot">
-					<span>VMware Tools: {toolsLabel(vm)}</span>
-					<span class="mono path" title={vm.path}>{vm.path}</span>
-				</div>
-			</section>
+			<Console vm={vm} busy={busy !== null} onAction={run} onChanged={() => load(vm!.id)}>
+				{#snippet foot()}
+					<span>VMware Tools: {toolsLabel(vm!)}</span>
+					<span class="mono path" title={vm!.path}>{vm!.path}</span>
+				{/snippet}
+			</Console>
 
 			<section class="side card" aria-labelledby="net-title">
 				<div class="side-head">
@@ -228,56 +214,12 @@
 		flex-wrap: wrap;
 		align-items: flex-start;
 	}
-	.console {
-		flex: 999 1 520px;
-		min-width: 0;
-		border-radius: var(--radius-lg);
-		overflow: hidden;
-		border: 1px solid #1f2937;
-		background: var(--console-bg);
-		display: flex;
-		flex-direction: column;
-	}
-	.console-bar,
-	.console-foot {
-		padding: 8px 12px;
-		background: var(--console-bar);
-		color: #d1d5db;
-		font-size: 13px;
-		display: flex;
-		gap: 12px;
-		flex-wrap: wrap;
-	}
-	.console-hint {
-		color: #9ca3af;
-	}
-	.console-foot {
-		font-size: 12px;
-		color: #9ca3af;
-	}
 	.path {
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
 		min-width: 0;
-		flex: 1;
-		text-align: right;
-	}
-	.screen {
-		height: 420px;
-		background: #0f2a4a;
-		color: #e5e7eb;
-		display: flex;
-		flex-direction: column;
-		align-items: center;
-		justify-content: center;
-		gap: 8px;
-	}
-	.screen p {
-		margin: 0;
-	}
-	.screen .small {
-		color: #cbd5e1;
+		margin-left: 12px;
 	}
 	.side {
 		flex: 1 1 300px;

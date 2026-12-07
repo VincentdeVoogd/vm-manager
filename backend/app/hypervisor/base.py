@@ -8,8 +8,9 @@ from __future__ import annotations
 
 import re
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 
-from app.models import HostInfo, Network, PowerAction, VMDetail, VMSummary
+from app.models import ConsoleInfo, HostInfo, Network, PowerAction, VMDetail, VMSummary
 
 # vmrest-id's zijn alfanumeriek; we accepteren niets anders (geen paden, geen trucs).
 VM_ID_PATTERN = r"^[A-Za-z0-9]{1,64}$"
@@ -44,6 +45,13 @@ class ActionFailed(HypervisorError):
     """VMware weigerde de actie, bv. netjes afsluiten zonder VMware Tools (→ 409)."""
 
 
+@dataclass(frozen=True)
+class ConsoleTarget:
+    host: str  # altijd een loopback-adres
+    port: int
+    password: str | None
+
+
 class HypervisorBackend(ABC):
     name: str
 
@@ -56,6 +64,18 @@ class HypervisorBackend(ABC):
     @abstractmethod
     async def power(self, vm_id: str, action: PowerAction, *, gui: bool = False) -> VMSummary:
         """Voer een power-actie uit en geef de nieuwe toestand terug."""
+
+    @abstractmethod
+    async def enable_console(self, vm_id: str) -> ConsoleInfo:
+        """VNC aanzetten (alleen als de VM uit staat; schrijft de .vmx met backup)."""
+
+    @abstractmethod
+    async def disable_console(self, vm_id: str) -> ConsoleInfo:
+        """VNC uitzetten (alleen als de VM uit staat)."""
+
+    @abstractmethod
+    async def console_target(self, vm_id: str) -> ConsoleTarget:
+        """Waar de VNC-server van een draaiende VM luistert, voor de WebSocket-proxy."""
 
     @abstractmethod
     async def list_networks(self) -> list[Network]: ...

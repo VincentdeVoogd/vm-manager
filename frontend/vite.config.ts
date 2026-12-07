@@ -23,7 +23,8 @@ export default defineConfig({
 		port: 5173,
 		strictPort: true,
 		proxy: {
-			'/api': { target: BACKEND, changeOrigin: true },
+			// ws: ook de console-WebSocket (noVNC) doorgeven.
+			'/api': { target: BACKEND, changeOrigin: true, ws: true },
 			'/health': { target: BACKEND, changeOrigin: true }
 		}
 	},

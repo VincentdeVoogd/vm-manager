@@ -1,7 +1,15 @@
 // Client voor de lokale backend. Elk /api-request draagt het API-token mee
 // (zie backend/app/security.py): zonder token weigert de backend alles.
 
-import type { HostInfo, Network, PowerAction, VMDetail, VMSummary } from './types';
+import type {
+	ConsoleInfo,
+	ConsoleSession,
+	HostInfo,
+	Network,
+	PowerAction,
+	VMDetail,
+	VMSummary
+} from './types';
 
 export class ApiError extends Error {
 	constructor(
@@ -57,6 +65,21 @@ export function createApi(token: string, fetchFn: FetchFn = fetch, base = '/api'
 			request<VMSummary>(`${vmPath(id)}/power`, {
 				method: 'POST',
 				body: JSON.stringify({ action, gui })
+			}),
+		/** Wijzigt de .vmx (backend maakt eerst een backup); alleen als de VM uit staat. */
+		enableConsole: (id: string) =>
+			request<ConsoleInfo>(`${vmPath(id)}/console/enable`, {
+				method: 'POST',
+				body: JSON.stringify({ confirm: true })
+			}),
+		disableConsole: (id: string) =>
+			request<ConsoleInfo>(`${vmPath(id)}/console/disable`, {
+				method: 'POST',
+				body: JSON.stringify({ confirm: true })
+			}),
+		consoleSession: (id: string) =>
+			request<ConsoleSession>(`${vmPath(id)}/console/session`, {
+				method: 'POST'
 			}),
 		listNetworks: () => request<Network[]>('/networks'),
 		getHost: () => request<HostInfo>('/host')

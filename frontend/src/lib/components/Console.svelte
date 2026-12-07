@@ -1,0 +1,605 @@
+<script lang="ts">
+	// VNC-console met noVNC. VNC gebruikt een absolute muis: geen "muis vangen" en geen
+	// Ctrl+Alt om los te komen. Het toetsenbord gaat alleen naar de VM als de console focus heeft.
+	import RFB from '@novnc/novnc';
+	import { api, ApiError } from '#lib/api.ts';
+	import {
+		comboEvents,
+		KEY_COMBOS,
+		SCALE_OPTIONS,
+		wsUrl,
+		type Combo,
+		type ScaleMode
+	} from '#lib/console.ts';
+	import { actionsFor, type ActionButton } from '#lib/format.ts';
+	import type { VMDetail } from '#lib/types.ts';
+	import { onMount, type Snippet } from 'svelte';
+
+	interface Props {
+		vm: VMDetail;
+		busy: boolean;
+		onAction: (button: ActionButton) => void;
+		onChanged: () => Promise<void>;
+		foot?: Snippet;
+	}
+	let { vm, busy, onAction, onChanged, foot }: Props = $props();
+
+	type Status = 'idle' | 'connecting' | 'connected' | 'closed';
+
+	let rootEl = $state<HTMLElement>();
+	let screenEl = $state<HTMLDivElement>();
+	let rfb: RFB | null = null;
+	let status = $state<Status>('idle');
+	let statusMsg = $state<string | null>(null);
+	let needPassword = $state(false);
+	let passwordInput = $state('');
+	let attempt = $state(0); // verhogen = opnieuw verbinden
+	let keyboardInVm = $state(false);
+	let fullscreen = $state(false);
+	let keysOpen = $state(false);
+	let toggling = $state(false);
+	let toggleError = $state<string | null>(null);
+
+	let scale = $state<ScaleMode>(readPref<ScaleMode>('vmm.console.scale', 'fit'));
+	let autoRelease = $state(readPref<boolean>('vmm.console.autoRelease', true));
+
+	const vmId = $derived(vm.id);
+	const running = $derived(vm.power_state === 'on' || vm.power_state === 'paused');
+	const canConnect = $derived(vm.console.enabled && running);
+	const isOff = $derived(vm.power_state === 'off');
+
+	function readPref<T>(key: string, fallback: T): T {
+		try {
+			const raw = localStorage.getItem(key);
+			return raw === null ? fallback : (JSON.parse(raw) as T);
+		} catch {
+			return fallback;
+		}
+	}
+	$effect(() => localStorage.setItem('vmm.console.scale', JSON.stringify(scale)));
+	$effect(() => localStorage.setItem('vmm.console.autoRelease', JSON.stringify(autoRelease)));
+
+	// ---- schaal ----
+	// noVNC kent alleen "passend" (scaleViewport) of 100%. Voor 125%/150% vervangen we zijn
+	// interne _updateScale, zodat de vaste schaal ook blijft na een resolutiewissel in de gast.
+	// Getest met noVNC 1.7.0 (versie staat vast in package.json).
+	type RfbInternals = {
+		_updateScale: () => void;
+		_display: { scale: number };
+		_fixScrollbars: () => void;
+	};
+	let fixedScale: number | null = null;
+
+	function hookScale(r: RFB) {
+		const internal = r as unknown as RfbInternals;
+		const original = internal._updateScale.bind(r);
+		internal._updateScale = () => {
+			if (fixedScale === null) return original();
+			internal._display.scale = fixedScale;
+			internal._fixScrollbars();
+		};
+	}
+
+	function applyScale(r: RFB, mode: ScaleMode) {
+		fixedScale = mode === 'fit' ? null : mode;
+		r.scaleViewport = mode === 'fit';
+		(r as unknown as RfbInternals)._updateScale();
+	}
+
+	$effect(() => {
+		const mode = scale;
+		if (rfb && status === 'connected') applyScale(rfb, mode);
+	});
+
+	// ---- verbinden ----
+	function disconnect() {
+		const r = rfb;
+		rfb = null;
+		keyboardInVm = false;
+		r?.disconnect();
+	}
+
+	async function connect(id: string, isCancelled: () => boolean) {
+		status = 'connecting';
+		statusMsg = null;
+		needPassword = false;
+		try {
+			const session = await api.consoleSession(id);
+			if (isCancelled() || !screenEl) return;
+			const r = new RFB(screenEl, wsUrl(session.ws_path, location), {
+				credentials: session.password ? { password: session.password } : undefined,
+				wsProtocols: ['binary']
+			});
+			hookScale(r);
+			r.background = '#0b1220';
+			r.focusOnClick = true;
+			r.addEventListener('connect', () => {
+				status = 'connected';
+				applyScale(r, scale);
+			});
+			r.addEventListener('disconnect', (e) => {
+				if (rfb !== r && rfb !== null) return; // oude verbinding
+				const clean = (e as CustomEvent<{ clean: boolean }>).detail.clean;
+				rfb = null;
+				keyboardInVm = false;
+				status = 'closed';
+				statusMsg ??= clean
+					? 'Verbinding gesloten.'
+					: 'Verbinding verbroken. Draait de VM nog, en is VNC actief sinds de laatste start?';
+			});
+			r.addEventListener('credentialsrequired', () => {
+				needPassword = true;
+			});
+			r.addEventListener('securityfailure', (e) => {
+				const reason = (e as CustomEvent<{ reason?: string }>).detail.reason;
+				statusMsg = `VNC weigerde de aanmelding${reason ? `: ${reason}` : ''}.`;
+			});
+			rfb = r;
+		} catch (e) {
+			if (isCancelled()) return;
+			status = 'closed';
+			statusMsg = e instanceof ApiError ? e.message : String(e);
+		}
+	}
+
+	$effect(() => {
+		if (!canConnect || !screenEl) return;
+		const id = vmId;
+		void attempt;
+		let cancelled = false;
+		connect(id, () => cancelled);
+		return () => {
+			cancelled = true;
+			disconnect();
+			status = 'idle';
+		};
+	});
+
+	function sendPassword(event: SubmitEvent) {
+		event.preventDefault();
+		if (!rfb || !passwordInput) return;
+		rfb.sendCredentials({ password: passwordInput });
+		passwordInput = '';
+		needPassword = false;
+	}
+
+	// ---- toetsenbord / muis ----
+	function sendCombo(combo: Combo) {
+		keysOpen = false;
+		if (!rfb) return;
+		for (const { key, down } of comboEvents(combo.keys)) rfb.sendKey(key.keysym, key.code, down);
+		rfb.focus();
+	}
+
+	function onPointerLeave(e: PointerEvent) {
+		// "Muis automatisch vrijgeven": verlaat de muis de console, dan gaat ook het
+		// toetsenbord terug naar de app (geen Ctrl+Alt nodig).
+		// Niet tijdens een klik/sleep: noVNC legt dan een capture-element over de pagina
+		// (noVNC_mouse_capture_elem), waardoor de browser een pointerleave stuurt terwijl
+		// de muis gewoon boven de console staat.
+		const related = e.relatedTarget as Element | null;
+		if (e.buttons !== 0 || related?.id === 'noVNC_mouse_capture_elem') return;
+		if (autoRelease && rfb && keyboardInVm) rfb.blur();
+	}
+
+	function onWindowClick(e: MouseEvent) {
+		if (keysOpen && !(e.target as Element).closest('.keys')) keysOpen = false;
+	}
+
+	function onWindowKeydown(e: KeyboardEvent) {
+		if (keysOpen && e.key === 'Escape') keysOpen = false;
+	}
+
+	// ---- volledig scherm ----
+	onMount(() => {
+		const handler = () => (fullscreen = document.fullscreenElement === rootEl);
+		document.addEventListener('fullscreenchange', handler);
+		return () => document.removeEventListener('fullscreenchange', handler);
+	});
+	function toggleFullscreen() {
+		if (document.fullscreenElement) document.exitFullscreen();
+		else rootEl?.requestFullscreen().catch(() => {});
+	}
+
+	// ---- VNC aan/uit (wijzigt de .vmx) ----
+	async function enableConsole() {
+		const msg =
+			`VNC-console inschakelen voor "${vm.name}"?\n\n` +
+			'De app past de .vmx aan (eerst wordt er een backup gemaakt):\n' +
+			'• VNC aan, alleen bereikbaar op 127.0.0.1\n' +
+			'• een vrije poort en een willekeurig wachtwoord\n\n' +
+			'Daarna start je de VM en verschijnt het scherm hier.';
+		if (!window.confirm(msg)) return;
+		await changeConsole(() => api.enableConsole(vm.id));
+	}
+
+	async function disableConsole() {
+		if (!window.confirm(`VNC-console uitschakelen voor "${vm.name}"? (.vmx wordt aangepast, met backup)`))
+			return;
+		await changeConsole(() => api.disableConsole(vm.id));
+	}
+
+	async function changeConsole(fn: () => Promise<unknown>) {
+		toggling = true;
+		toggleError = null;
+		try {
+			await fn();
+			await onChanged();
+		} catch (e) {
+			toggleError = e instanceof ApiError ? e.message : String(e);
+		} finally {
+			toggling = false;
+		}
+	}
+
+	const startButton = actionsFor('off')[0];
+	const startInVmware = actionsFor('off')[1];
+</script>
+
+<svelte:window onclick={onWindowClick} onkeydown={onWindowKeydown} />
+
+<section class="console" class:fullscreen bind:this={rootEl} aria-label="Console">
+	<div class="console-bar">
+		<div class="scale" role="group" aria-label="Schaal">
+			{#each SCALE_OPTIONS as opt (opt.label)}
+				<button
+					class="seg"
+					aria-pressed={scale === opt.mode}
+					disabled={status !== 'connected'}
+					onclick={() => (scale = opt.mode)}>{opt.label}</button
+				>
+			{/each}
+		</div>
+
+		<label class="toggle" title="Verlaat de muis de console, dan gaat het toetsenbord terug naar de app">
+			<input type="checkbox" bind:checked={autoRelease} />
+			Muis automatisch vrijgeven
+		</label>
+
+		<div class="bar-right">
+			<div class="keys">
+				<button
+					class="bar-btn"
+					aria-haspopup="menu"
+					aria-expanded={keysOpen}
+					disabled={status !== 'connected'}
+					onclick={() => (keysOpen = !keysOpen)}>Toetsen ▾</button
+				>
+				{#if keysOpen}
+					<div class="menu" role="menu">
+						{#each KEY_COMBOS as group (group.group)}
+							<div class="menu-group" role="presentation">{group.group}</div>
+							{#each group.combos as combo (combo.label)}
+								<button role="menuitem" class="menu-item" onclick={() => sendCombo(combo)}>
+									<span>{combo.label}</span>
+									{#if combo.hint}<span class="menu-hint">{combo.hint}</span>{/if}
+								</button>
+							{/each}
+						{/each}
+					</div>
+				{/if}
+			</div>
+			<button class="bar-btn" onclick={toggleFullscreen} disabled={status !== 'connected'}>
+				{fullscreen ? 'Venster' : 'Volledig scherm'}
+			</button>
+		</div>
+	</div>
+
+	{#if vm.console.enabled && !vm.console.local_only}
+		<div class="exposed" role="alert">
+			<strong>VNC is bereikbaar vanaf het netwerk.</strong> Deze VM luistert op alle adressen
+			(0.0.0.0), niet alleen op 127.0.0.1.
+			{#if isOff}
+				<button class="btn small" disabled={toggling} onclick={enableConsole}>Beperken tot 127.0.0.1</button>
+			{:else}
+				Zet de VM uit om dit te beperken.
+			{/if}
+		</div>
+	{/if}
+
+	<div class="screen-wrap">
+		<!-- noVNC tekent hierin; focusin/focusout volgen of het toetsenbord naar de VM gaat -->
+		<div
+			class="screen"
+			class:hidden={!canConnect}
+			role="application"
+			aria-label="Scherm van {vm.name}"
+			bind:this={screenEl}
+			onpointerleave={onPointerLeave}
+			onfocusin={() => (keyboardInVm = true)}
+			onfocusout={() => (keyboardInVm = false)}
+		></div>
+
+		{#if !vm.console.enabled}
+			<div class="overlay">
+				{#if vm.encrypted}
+					<p>Versleutelde VM: de app kan VNC hier niet inschakelen.</p>
+					<p class="small">VMware: VM Settings → Options → VNC Connections (en kies een wachtwoord).</p>
+				{:else if isOff}
+					<p>De console gebruikt de ingebouwde VNC-server van VMware.</p>
+					<p class="small">Geen VMware Tools nodig, en geen Ctrl+Alt om de muis vrij te krijgen.</p>
+					<button class="btn primary" disabled={toggling || busy} onclick={enableConsole}
+						>Console inschakelen</button
+					>
+				{:else}
+					<p>VNC staat uit voor deze VM.</p>
+					<p class="small">Zet de VM uit om de console in te schakelen (de .vmx wordt dan aangepast).</p>
+				{/if}
+				{#if !isOff || vm.encrypted}
+					<button class="btn" disabled={busy} onclick={() => onAction(startInVmware)}
+						>{isOff ? 'Starten in VMware' : 'Open in VMware'}</button
+					>
+				{/if}
+			</div>
+		{:else if !running}
+			<div class="overlay">
+				<p>{isOff ? 'De VM staat uit.' : 'De VM is gesuspend.'}</p>
+				<button class="btn primary" disabled={busy} onclick={() => onAction(isOff ? startButton : actionsFor(vm.power_state)[0])}
+					>{isOff ? 'Starten' : 'Hervatten'}</button
+				>
+				{#if isOff}
+					<button class="link" disabled={toggling} onclick={disableConsole}>Console uitschakelen</button>
+				{/if}
+			</div>
+		{:else if status !== 'connected'}
+			<div class="overlay" aria-live="polite">
+				{#if needPassword}
+					<form class="pw" onsubmit={sendPassword}>
+						<label for="vnc-pw">VNC-wachtwoord</label>
+						<input id="vnc-pw" type="password" autocomplete="off" bind:value={passwordInput} />
+						<button class="btn primary small" type="submit">Verbinden</button>
+					</form>
+				{:else if status === 'connecting' || status === 'idle'}
+					<p>Verbinden met de console…</p>
+				{:else}
+					<p>{statusMsg ?? 'Niet verbonden.'}</p>
+					<button class="btn" onclick={() => attempt++}>Opnieuw verbinden</button>
+				{/if}
+			</div>
+		{/if}
+	</div>
+
+	{#if toggleError}
+		<div class="console-error" role="alert">{toggleError}</div>
+	{/if}
+
+	<div class="console-foot">
+		{#if status === 'connected'}
+			<span class="kbd-state" class:active={keyboardInVm}>
+				{keyboardInVm
+					? 'Toetsenbord → VM (klik buiten de console om los te laten)'
+					: 'Klik in de console om te typen'}
+			</span>
+		{:else if vm.console.enabled}
+			<span>VNC op poort {vm.console.port ?? '?'}{vm.console.local_only ? ' (alleen 127.0.0.1)' : ''}</span>
+		{/if}
+		<span class="foot-right">{@render foot?.()}</span>
+	</div>
+</section>
+
+<style>
+	.console {
+		flex: 999 1 520px;
+		min-width: 0;
+		border-radius: var(--radius-lg);
+		overflow: hidden;
+		border: 1px solid #1f2937;
+		background: var(--console-bg);
+		display: flex;
+		flex-direction: column;
+	}
+	.console.fullscreen {
+		border-radius: 0;
+		border: 0;
+	}
+	.console-bar,
+	.console-foot {
+		padding: 8px 12px;
+		background: var(--console-bar);
+		color: #d1d5db;
+		font-size: 13px;
+		display: flex;
+		align-items: center;
+		gap: 12px;
+		flex-wrap: wrap;
+	}
+	.console-foot {
+		font-size: 12px;
+		color: #9ca3af;
+	}
+	.foot-right {
+		margin-left: auto;
+		min-width: 0;
+		display: flex;
+		flex: 1;
+		justify-content: flex-end;
+	}
+	.scale {
+		display: inline-flex;
+		border: 1px solid #374151;
+		border-radius: var(--radius);
+		overflow: hidden;
+	}
+	.seg,
+	.bar-btn {
+		height: 30px;
+		padding: 0 10px;
+		background: transparent;
+		color: #e5e7eb;
+		border: 0;
+		font: inherit;
+		font-size: 13px;
+		cursor: pointer;
+	}
+	.seg + .seg {
+		border-left: 1px solid #374151;
+	}
+	.seg[aria-pressed='true'] {
+		background: var(--accent);
+		color: #fff;
+		font-weight: 600;
+	}
+	.bar-btn {
+		border: 1px solid #374151;
+		border-radius: var(--radius);
+	}
+	.seg:hover:not(:disabled),
+	.bar-btn:hover:not(:disabled) {
+		background: #1f2937;
+	}
+	.seg[aria-pressed='true']:hover:not(:disabled) {
+		background: var(--accent-dark);
+	}
+	.seg:disabled,
+	.bar-btn:disabled {
+		opacity: 0.5;
+		cursor: not-allowed;
+	}
+	.seg:focus-visible,
+	.bar-btn:focus-visible,
+	.menu-item:focus-visible {
+		outline: 2px solid #93c5fd;
+		outline-offset: -2px;
+	}
+	.toggle {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		cursor: pointer;
+	}
+	.toggle input {
+		accent-color: var(--accent);
+		width: 16px;
+		height: 16px;
+	}
+	.bar-right {
+		margin-left: auto;
+		display: flex;
+		gap: 8px;
+	}
+	.keys {
+		position: relative;
+	}
+	.menu {
+		position: absolute;
+		right: 0;
+		top: calc(100% + 4px);
+		z-index: 10;
+		min-width: 240px;
+		background: var(--surface);
+		color: var(--text);
+		border: 1px solid var(--border);
+		border-radius: var(--radius);
+		box-shadow: 0 10px 30px rgb(0 0 0 / 0.25);
+		padding: 4px;
+		display: flex;
+		flex-direction: column;
+	}
+	.menu-group {
+		font-size: 11px;
+		font-weight: 600;
+		text-transform: uppercase;
+		letter-spacing: 0.04em;
+		color: var(--subtle);
+		padding: 8px 8px 4px;
+	}
+	.menu-item {
+		display: flex;
+		justify-content: space-between;
+		gap: 12px;
+		background: none;
+		border: 0;
+		border-radius: 6px;
+		padding: 7px 8px;
+		font: inherit;
+		font-size: 13px;
+		text-align: left;
+		cursor: pointer;
+		color: var(--text);
+	}
+	.menu-item:hover {
+		background: var(--accent-soft);
+	}
+	.menu-hint {
+		color: var(--muted);
+		font-size: 12px;
+	}
+	.exposed {
+		background: #fef2f2;
+		color: #7f1d1d;
+		font-size: 13px;
+		padding: 8px 12px;
+		display: flex;
+		gap: 8px;
+		align-items: center;
+		flex-wrap: wrap;
+	}
+	.screen-wrap {
+		position: relative;
+		height: 480px;
+		background: var(--console-bg);
+	}
+	.fullscreen .screen-wrap {
+		flex: 1;
+		height: auto;
+	}
+	.screen {
+		position: absolute;
+		inset: 0;
+	}
+	.screen.hidden {
+		visibility: hidden;
+	}
+	.overlay {
+		position: absolute;
+		inset: 0;
+		background: #0f2a4a;
+		color: #e5e7eb;
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+		gap: 10px;
+		padding: 24px;
+		text-align: center;
+	}
+	.overlay p {
+		margin: 0;
+	}
+	.overlay .small {
+		color: #cbd5e1;
+		font-size: 13px;
+	}
+	.link {
+		background: none;
+		border: 0;
+		color: #bfdbfe;
+		text-decoration: underline;
+		font: inherit;
+		font-size: 13px;
+		cursor: pointer;
+	}
+	.pw {
+		display: flex;
+		gap: 8px;
+		align-items: center;
+		flex-wrap: wrap;
+		justify-content: center;
+	}
+	.pw input {
+		height: 32px;
+		border-radius: var(--radius);
+		border: 1px solid var(--border-strong);
+		padding: 0 8px;
+		font: inherit;
+	}
+	.console-error {
+		background: #fef2f2;
+		color: var(--danger);
+		padding: 8px 12px;
+		font-size: 13px;
+	}
+	.kbd-state.active {
+		color: #93c5fd;
+	}
+</style>

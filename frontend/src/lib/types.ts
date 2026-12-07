@@ -32,10 +32,25 @@ export interface VMSummary {
 	encrypted: boolean;
 }
 
+export interface ConsoleInfo {
+	enabled: boolean;
+	port: number | null;
+	/** false terwijl enabled: VMware luistert ook op het netwerk (0.0.0.0) */
+	local_only: boolean;
+	password_known: boolean;
+}
+
+export interface ConsoleSession {
+	/** WebSocket-pad met eenmalig ticket (30 s geldig) */
+	ws_path: string;
+	password: string | null;
+}
+
 export interface VMDetail extends VMSummary {
 	path: string;
 	tools_running: boolean | null;
 	adapters: Adapter[];
+	console: ConsoleInfo;
 }
 
 export interface NetworkMember {

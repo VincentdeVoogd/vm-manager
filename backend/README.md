@@ -48,6 +48,26 @@ het Workstation-venster (via vmrun).
 - Versleutelde VM's (vTPM): vmrest weigert die; status komt dan uit `vmrun list` (+ `.vmss`
   voor suspend) en acties gaan via vmrun. Het VM-wachtwoord geeft de backend nooit mee.
 
+## Console (mijlpaal 4)
+
+| Endpoint | Inhoud |
+|---|---|
+| `POST /api/vms/{id}/console/enable` | body `{"confirm": true}`; VNC aan in de `.vmx` |
+| `POST /api/vms/{id}/console/disable` | body `{"confirm": true}`; VNC uit |
+| `POST /api/vms/{id}/console/session` | eenmalig ticket (30 s) + VNC-wachtwoord |
+| `WS /api/vms/{id}/console/ws?ticket=…` | WebSocket ↔ VNC (TCP), voor noVNC |
+
+- `enable`/`disable` alleen als de VM **uit** staat (niet bij suspend) en niet versleuteld is.
+  Eerst een backup: `<naam>.vmx.vmm-backup-<datum>-<tijd>`. Zet altijd
+  `RemoteDisplay.vnc.ip = "127.0.0.1"`: zonder die sleutel luistert VMware op 0.0.0.0 én [::]
+  (gemeten met Workstation 17). Kiest een vrije poort (5901–5999) en een willekeurig wachtwoord
+  van 8 tekens (VNC gebruikt er maar 8).
+- De WebSocket heeft geen Bearer-token (kan een browser niet meesturen), maar een eenmalig
+  ticket gebonden aan de VM, plus een Origin-check (alleen de eigen frontend). De proxy
+  verbindt altijd met 127.0.0.1.
+- Het VNC-wachtwoord staat leesbaar in de `.vmx` (zo bewaart VMware het zelf); de backend
+  geeft het alleen via de API met token, en logt het nooit.
+
 ## Testen
 
 ```powershell
