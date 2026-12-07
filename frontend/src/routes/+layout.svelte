@@ -4,45 +4,37 @@
 	import '@fontsource/jetbrains-mono/500.css';
 	import '../app.css';
 	import favicon from '#lib/assets/favicon.svg';
+	import { onMount } from 'svelte';
 	import { hasToken } from '#lib/api.ts';
-	import { search, vmStore } from '#lib/state.svelte.ts';
-	import { goto } from '$app/navigation';
+	import CommandPalette from '#lib/components/CommandPalette.svelte';
+	import { liveStatus } from '#lib/live.svelte.ts';
+	import { vmStore } from '#lib/state.svelte.ts';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import type { LayoutProps } from './$types';
 
 	let { children }: LayoutProps = $props();
-	let searchInput: HTMLInputElement | undefined = $state();
+	let paletteOpen = $state(false);
 
 	const nav = [
 		{ href: resolve('/machines'), label: 'Machines', match: '/machines' },
 		{ href: resolve('/networks'), label: 'Netwerken', match: '/networks' }
 	];
 
+	onMount(() => {
+		vmStore.refresh(); // meteen een lijst, ook als de WebSocket nog verbindt
+		liveStatus.start();
+		return () => liveStatus.stop();
+	});
+
 	function onKeydown(e: KeyboardEvent) {
-		// Ctrl+K: naar de zoekbalk (wordt in mijlpaal 7 een command palette).
+		// Ctrl+K (Cmd+K op een Mac): command palette. Niet als de VM-console de toetsen
+		// krijgt: daar hoort Ctrl+K bij de VM (noVNC vangt het dan zelf af).
+		if (e.defaultPrevented) return;
 		if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
 			e.preventDefault();
-			searchInput?.focus();
-			searchInput?.select();
+			paletteOpen = true;
 		}
-	}
-
-	function onSearchKeydown(e: KeyboardEvent) {
-		if (e.key === 'Escape') {
-			search.query = '';
-			searchInput?.blur();
-		}
-		if (e.key === 'Enter') {
-			const q = search.query.trim().toLowerCase();
-			const hit = vmStore.vms.find((v) => v.name.toLowerCase().includes(q));
-			if (q && hit) goto(resolve('/machines/[id]', { id: hit.id }));
-		}
-	}
-
-	function onSearchInput() {
-		// Zoeken filtert de zijbalk; die staat op de Machines-pagina.
-		if (!page.url.pathname.startsWith('/machines')) goto(resolve('/machines'));
 	}
 </script>
 
@@ -70,22 +62,19 @@
 			{/each}
 		</nav>
 		<div class="spacer"></div>
-		<label class="search">
+		<button
+			class="search"
+			type="button"
+			aria-haspopup="dialog"
+			aria-keyshortcuts="Control+K"
+			onclick={() => (paletteOpen = true)}
+		>
 			<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"
 				><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg
 			>
-			<span class="visually-hidden">Zoek een VM</span>
-			<input
-				bind:this={searchInput}
-				bind:value={search.query}
-				oninput={onSearchInput}
-				onkeydown={onSearchKeydown}
-				placeholder="Zoek een VM…"
-				autocomplete="off"
-				spellcheck="false"
-			/>
+			<span class="placeholder">Zoek een VM of actie…</span>
 			<kbd>Ctrl K</kbd>
-		</label>
+		</button>
 	</header>
 
 	{#if !hasToken}
@@ -98,6 +87,10 @@
 
 	{@render children()}
 </div>
+
+{#if paletteOpen}
+	<CommandPalette onClose={() => (paletteOpen = false)} />
+{/if}
 
 <style>
 	.app {
@@ -162,17 +155,24 @@
 		font-size: 13px;
 		min-width: 260px;
 	}
-	.search:focus-within {
+	.search {
+		background: var(--surface);
+		font: inherit;
+		font-size: 13px;
+		cursor: pointer;
+	}
+	.search:hover {
+		border-color: var(--accent);
+	}
+	.search:focus-visible {
+		outline: 0;
 		border-color: var(--accent);
 		box-shadow: 0 0 0 3px #dbeafe;
 	}
-	.search input {
-		border: 0;
-		outline: 0;
+	.placeholder {
 		flex-grow: 1;
-		background: transparent;
-		color: var(--text);
-		min-width: 0;
+		text-align: left;
+		color: var(--muted);
 	}
 	kbd {
 		font-family: var(--font);

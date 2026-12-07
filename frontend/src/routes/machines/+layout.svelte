@@ -2,7 +2,8 @@
 	import { onMount } from 'svelte';
 	import { api } from '#lib/api.ts';
 	import { groupVms, POWER_COLOR, POWER_LABEL } from '#lib/format.ts';
-	import { search, vmStore } from '#lib/state.svelte.ts';
+	import { liveStatus } from '#lib/live.svelte.ts';
+	import { vmStore } from '#lib/state.svelte.ts';
 	import type { HostInfo } from '#lib/types.ts';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
@@ -11,11 +12,16 @@
 	let { children }: LayoutProps = $props();
 	let host = $state<HostInfo | null>(null);
 
-	const groups = $derived(groupVms(vmStore.vms, search.query));
+	const groups = $derived(groupVms(vmStore.vms));
 	const currentId = $derived(page.params.id);
 
+	const LIVE_LABEL = {
+		live: 'Live status',
+		connecting: 'Live status: verbinden…',
+		offline: 'Live status: verbinding weg, opnieuw proberen…'
+	} as const;
+
 	onMount(() => {
-		vmStore.refresh();
 		api.getHost().then((h) => (host = h)).catch(() => (host = null));
 	});
 </script>
@@ -29,9 +35,7 @@
 				<div class="alert error" role="alert">{vmStore.error}</div>
 				<button class="btn small" onclick={() => vmStore.refresh()}>Opnieuw proberen</button>
 			{:else if groups.length === 0}
-				<p class="hint">
-					{search.query ? `Geen VM gevonden voor “${search.query}”.` : 'Geen VM’s gevonden.'}
-				</p>
+				<p class="hint">Geen VM’s gevonden.</p>
 			{/if}
 
 			{#each groups as group (group.title)}
@@ -78,6 +82,18 @@
 			{:else}
 				<div>Geen host-info</div>
 			{/if}
+			<div class="vmrest" role="status">
+				<span
+					class="dot"
+					class:pulse={liveStatus.state === 'live'}
+					style:background={liveStatus.state === 'live'
+						? '#16a34a'
+						: liveStatus.state === 'connecting'
+							? '#d97706'
+							: '#b91c1c'}
+				></span>
+				{LIVE_LABEL[liveStatus.state]}
+			</div>
 		</div>
 	</aside>
 
@@ -212,5 +228,18 @@
 		border-radius: 999px;
 		padding: 0 6px;
 		flex-shrink: 0;
+	}
+	.pulse {
+		animation: pulse 2s ease-in-out infinite;
+	}
+	@keyframes pulse {
+		50% {
+			opacity: 0.4;
+		}
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.pulse {
+			animation: none;
+		}
 	}
 </style>

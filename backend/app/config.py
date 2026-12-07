@@ -56,6 +56,8 @@ class Settings(BaseSettings):
     vmrest_timeout: float = 10.0
     vmrest_autostart: bool = False
     vmrun_timeout: float = 120.0
+    # Live status: hoe vaak de backend de VM-status ophaalt (alleen als er iemand kijkt).
+    status_interval: float = Field(default=3.0, ge=0.5)
 
     # Beveiliging van de lokale API
     api_token: SecretStr | None = None

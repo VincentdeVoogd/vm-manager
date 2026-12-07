@@ -126,6 +126,24 @@ Anders 409 met de reden. Daarna ruimt de backend onze eigen `.vmx`-backups op en
 die dan leeg is. In de UI kan je pas op "Verwijderen" drukken als aan alles voldaan is en je de
 naam van de VM hebt ingetypt.
 
+## Live status (mijlpaal 7)
+
+| Endpoint | Inhoud |
+|---|---|
+| `POST /api/events/session` | eenmalig ticket (30 s) voor de WebSocket |
+| `WS /api/events/ws?ticket=…` | stuurt `{"vms": [...], "error": null}` bij elke wijziging |
+
+- Eén poller in de backend (`StatusMonitor`), niet per browsertab: een ronde over alle VM's
+  kost ~0,4 s (gemeten met 18 VM's). Hij draait alleen zolang er een venster verbonden is,
+  elke `VMM_STATUS_INTERVAL` seconden (standaard 3), en stuurt alleen als er iets veranderd is.
+  Zo zie je ook wat buiten de app gebeurt (bv. een VM starten in Workstation).
+- Valt vmrest even weg, dan blijft de laatst bekende lijst staan, met `error`.
+- Zelfde beveiliging als de console: ticket (aangevraagd met token) + Origin-check.
+  Een ticket van de live status werkt niet voor een console en omgekeerd.
+
+De frontend heeft een **command palette** (Ctrl+K): VM openen, power-acties ("start kali"),
+Netwerkkaart. In de VM-console gaat Ctrl+K naar de VM, niet naar de palette.
+
 ## Testen
 
 ```powershell

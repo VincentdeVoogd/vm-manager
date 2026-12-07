@@ -18,6 +18,7 @@ from app.hypervisor.base import HypervisorError, is_valid_vm_id
 from app.models import ConsoleEnableRequest, ConsoleInfo, ConsoleSession
 from app.routers.deps import Backend
 from app.routers.vms import VmId
+from app.security import ws_origin_allowed
 from app.services.console import TicketStore
 
 log = logging.getLogger(__name__)
@@ -69,10 +70,8 @@ async def console_session(vm_id: VmId, request: Request, backend: Backend) -> Co
 
 @ws_router.websocket("/ws")
 async def console_ws(websocket: WebSocket, vm_id: str, ticket: str = "") -> None:
-    allowed_origins: list[str] = websocket.app.state.ws_allowed_origins
-    origin = websocket.headers.get("origin")
-    # Origin-check: anders kan elke website in je browser een WebSocket naar localhost openen.
-    if origin not in allowed_origins:
+    if not ws_origin_allowed(websocket):
+        origin = websocket.headers.get("origin")
         log.warning("Console-WebSocket geweigerd: Origin %r niet toegestaan", origin)
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
         return

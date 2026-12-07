@@ -21,9 +21,10 @@ from app.hypervisor.base import (
     SnapshotNotFound,
     VMNotFound,
 )
-from app.routers import clones, console, host, networks, snapshots, vms
+from app.routers import clones, console, events, host, networks, snapshots, vms
 from app.security import require_token
 from app.services.console import TicketStore
+from app.services.status import StatusMonitor
 
 log = logging.getLogger("vm_manager")
 
@@ -61,6 +62,7 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.backend = backend or build_backend(settings)
+        app.state.status_monitor = StatusMonitor(app.state.backend, settings.status_interval)
         vmrest_proc = None
         if settings.vmrest_autostart and settings.hypervisor == "vmware":
             from app.hypervisor.vmware.backend import VMwareBackend
@@ -76,6 +78,7 @@ def create_app(
         try:
             yield
         finally:
+            await app.state.status_monitor.close()
             await app.state.backend.close()
             if vmrest_proc is not None:
                 vmrest_proc.terminate()
@@ -83,6 +86,7 @@ def create_app(
     app = FastAPI(title="VM Manager", version="0.1.0", lifespan=lifespan)
     app.state.api_token = settings.effective_api_token
     app.state.console_tickets = TicketStore()
+    app.state.event_tickets = TicketStore()
     app.state.ws_allowed_origins = list(settings.cors_origins)
     if backend is not None:
         app.state.backend = backend
@@ -128,8 +132,10 @@ def create_app(
     api.include_router(console.router)
     api.include_router(snapshots.router)
     api.include_router(clones.router)
+    api.include_router(events.router)
     app.include_router(api)
     app.include_router(console.ws_router)  # eigen controle: ticket + Origin
+    app.include_router(events.ws_router)  # idem
     return app
 
 

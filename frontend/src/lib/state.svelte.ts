@@ -1,7 +1,7 @@
-// Gedeelde toestand: VM-lijst (zijbalk) en zoekterm (header).
+// Gedeelde toestand: VM-lijst (zijbalk, command palette, live status).
 
 import { api, ApiError } from './api';
-import type { VMSummary } from './types';
+import type { StatusEvent, VMSummary } from './types';
 
 class VmStore {
 	vms = $state<VMSummary[]>([]);
@@ -19,6 +19,13 @@ class VmStore {
 		}
 	}
 
+	/** Bericht van de live-status-WebSocket: volledige lijst + eventuele fout van vmrest. */
+	applyLive(event: StatusEvent): void {
+		this.vms = event.vms;
+		this.error = event.error;
+		this.loaded = true;
+	}
+
 	/** Na een actie: status van één VM meteen bijwerken, zonder hele lijst opnieuw te halen. */
 	update(vm: VMSummary): void {
 		this.vms = this.vms.map((v) => (v.id === vm.id ? vm : v));
@@ -26,5 +33,3 @@ class VmStore {
 }
 
 export const vmStore = new VmStore();
-
-export const search = $state({ query: '' });

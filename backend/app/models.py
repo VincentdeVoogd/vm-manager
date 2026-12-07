@@ -236,6 +236,17 @@ class TemplateRequest(BaseModel):
     confirm: bool
 
 
+class StatusEvent(BaseModel):
+    """Bericht op de live-status-WebSocket: de volledige VM-lijst (klein genoeg)."""
+
+    vms: list[VMSummary]
+    error: str | None = Field(default=None, description="bv. vmrest tijdelijk niet bereikbaar")
+
+
+class EventsSession(BaseModel):
+    ws_path: str = Field(description="WebSocket-pad met eenmalig ticket (30 s geldig)")
+
+
 class NetworkMember(BaseModel):
     vm_id: str
     vm_name: str

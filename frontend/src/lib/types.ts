@@ -139,3 +139,15 @@ export interface CloneRequest {
 	/** verplicht bij 'linked'; zonder snapshot kloont 'full' de huidige toestand (VM uit) */
 	snapshot_id: string | null;
 }
+
+/** Bericht op de live-status-WebSocket */
+export interface StatusEvent {
+	vms: VMSummary[];
+	/** bv. vmrest tijdelijk niet bereikbaar (de lijst is dan de laatst bekende) */
+	error: string | null;
+}
+
+export interface EventsSession {
+	/** WebSocket-pad met eenmalig ticket (30 s geldig) */
+	ws_path: string;
+}

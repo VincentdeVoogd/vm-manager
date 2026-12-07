@@ -55,6 +55,14 @@
 		load(vmId);
 	});
 
+	// Live status: verandert deze VM buiten deze pagina (bv. in Workstation of via Ctrl+K),
+	// dan de details opnieuw laden: ook adapters, IP's en Tools kunnen dan veranderd zijn.
+	$effect(() => {
+		const live = vmStore.vms.find((v) => v.id === id);
+		if (!vm || !live || busy) return;
+		if (live.power_state !== vm.power_state || live.is_template !== vm.is_template) load(vm.id);
+	});
+
 	async function run(button: ActionButton) {
 		if (!vm || busy) return;
 		if (button.confirm && !window.confirm(button.confirm)) return;

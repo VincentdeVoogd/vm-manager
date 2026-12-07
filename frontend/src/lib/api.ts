@@ -5,6 +5,7 @@ import type {
 	CloneRequest,
 	ConsoleInfo,
 	ConsoleSession,
+	EventsSession,
 	HostInfo,
 	Network,
 	PowerAction,
@@ -110,6 +111,7 @@ export function createApi(token: string, fetchFn: FetchFn = fetch, base = '/api'
 				method: 'PUT',
 				body: JSON.stringify({ template, confirm: true })
 			}),
+		eventsSession: () => request<EventsSession>('/events/session', { method: 'POST' }),
 		listNetworks: () => request<Network[]>('/networks'),
 		getHost: () => request<HostInfo>('/host')
 	};
