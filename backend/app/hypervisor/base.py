@@ -10,7 +10,15 @@ import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
-from app.models import ConsoleInfo, HostInfo, Network, PowerAction, VMDetail, VMSummary
+from app.models import (
+    ConsoleInfo,
+    HostInfo,
+    Network,
+    PowerAction,
+    SnapshotList,
+    VMDetail,
+    VMSummary,
+)
 
 # vmrest-id's zijn alfanumeriek; we accepteren niets anders (geen paden, geen trucs).
 VM_ID_PATTERN = r"^[A-Za-z0-9]{1,64}$"
@@ -35,6 +43,13 @@ class VMNotFound(HypervisorError):
     def __init__(self, vm_id: str) -> None:
         super().__init__(f"VM '{vm_id}' niet gevonden")
         self.vm_id = vm_id
+
+
+class SnapshotNotFound(HypervisorError):
+    """Onbekende snapshot (→ HTTP 404)."""
+
+    def __init__(self, snapshot_id: str) -> None:
+        super().__init__(f"Snapshot '{snapshot_id}' niet gevonden")
 
 
 class ActionNotAllowed(HypervisorError):
@@ -76,6 +91,23 @@ class HypervisorBackend(ABC):
     @abstractmethod
     async def console_target(self, vm_id: str) -> ConsoleTarget:
         """Waar de VNC-server van een draaiende VM luistert, voor de WebSocket-proxy."""
+
+    @abstractmethod
+    async def list_snapshots(self, vm_id: str) -> SnapshotList: ...
+
+    @abstractmethod
+    async def create_snapshot(self, vm_id: str, name: str) -> SnapshotList: ...
+
+    @abstractmethod
+    async def revert_snapshot(self, vm_id: str, snapshot_id: str) -> SnapshotList:
+        """Terug naar een snapshot; de huidige toestand gaat verloren."""
+
+    @abstractmethod
+    async def delete_snapshot(
+        self, vm_id: str, snapshot_id: str, *, with_children: bool = False
+    ) -> SnapshotList:
+        """Snapshot verwijderen. Zonder with_children blijven onderliggende snapshots
+        bestaan (VMware voegt de schijfwijzigingen samen)."""
 
     @abstractmethod
     async def list_networks(self) -> list[Network]: ...

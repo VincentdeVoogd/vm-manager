@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { api, ApiError } from '#lib/api.ts';
 	import Console from '#lib/components/Console.svelte';
+	import Snapshots from '#lib/components/Snapshots.svelte';
 	import {
 		ACTION_BUSY,
 		actionsFor,
@@ -33,6 +34,7 @@
 			const [detail, nets] = await Promise.all([api.getVm(vmId), api.listNetworks()]);
 			if (seq !== loadSeq) return;
 			vm = detail;
+			vmStore.update(detail); // bv. na terugzetten naar een snapshot
 			networks = nets;
 			loadError = null;
 		} catch (e) {
@@ -121,46 +123,49 @@
 				{/snippet}
 			</Console>
 
-			<section class="side card" aria-labelledby="net-title">
-				<div class="side-head">
-					<h2 id="net-title">Netwerk van deze VM</h2>
-					<a href={resolve('/networks')}>Netwerkkaart →</a>
-				</div>
-				{#if vm.adapters.length === 0}
-					<p class="muted">
-						{vm.encrypted ? 'Adapters zijn niet leesbaar (versleuteld).' : 'Geen netwerkadapters.'}
-					</p>
-				{/if}
-				{#each vm.adapters as a (a.index)}
-					{@const style = NETWORK_STYLE[a.network_type]}
-					{@const net = networks.find((n) => n.id === a.network_id)}
-					{@const others = sameNetworkVms(networks, a.network_id, vm.id)}
-					<div class="adapter" class:disconnected={!a.connected_at_power_on}>
-						<div class="adapter-title">
-							<span class="swatch" style:background={style.color}></span>
-							Adapter {a.index + 1} → {a.network_name}
-							{#if !a.connected_at_power_on}<span class="tag">niet verbonden</span>{/if}
-						</div>
-						<div class="muted small">
-							{style.label}{net ? ` · ${subnetLabel(net)}` : ''}{net?.dhcp ? ' · DHCP' : ''}
-						</div>
-						<div class="ip">
-							{#if a.ip.address}
-								<span class="mono">{a.ip.address}</span>
-								<span class="source">{IP_SOURCE_LABEL[a.ip.source]}</span>
-							{:else}
-								<span class="mono">—</span>
-								<span class="source">IP onbekend</span>
+			<div class="side-col">
+				<section class="side card" aria-labelledby="net-title">
+					<div class="side-head">
+						<h2 id="net-title">Netwerk van deze VM</h2>
+						<a href={resolve('/networks')}>Netwerkkaart →</a>
+					</div>
+					{#if vm.adapters.length === 0}
+						<p class="muted">
+							{vm.encrypted ? 'Adapters zijn niet leesbaar (versleuteld).' : 'Geen netwerkadapters.'}
+						</p>
+					{/if}
+					{#each vm.adapters as a (a.index)}
+						{@const style = NETWORK_STYLE[a.network_type]}
+						{@const net = networks.find((n) => n.id === a.network_id)}
+						{@const others = sameNetworkVms(networks, a.network_id, vm.id)}
+						<div class="adapter" class:disconnected={!a.connected_at_power_on}>
+							<div class="adapter-title">
+								<span class="swatch" style:background={style.color}></span>
+								Adapter {a.index + 1} → {a.network_name}
+								{#if !a.connected_at_power_on}<span class="tag">niet verbonden</span>{/if}
+							</div>
+							<div class="muted small">
+								{style.label}{net ? ` · ${subnetLabel(net)}` : ''}{net?.dhcp ? ' · DHCP' : ''}
+							</div>
+							<div class="ip">
+								{#if a.ip.address}
+									<span class="mono">{a.ip.address}</span>
+									<span class="source">{IP_SOURCE_LABEL[a.ip.source]}</span>
+								{:else}
+									<span class="mono">—</span>
+									<span class="source">IP onbekend</span>
+								{/if}
+							</div>
+							{#if a.ip.detail}<div class="muted small">{a.ip.detail}</div>{/if}
+							{#if a.mac}<div class="muted small mono">MAC {a.mac}</div>{/if}
+							{#if others.length}
+								<div class="muted small">Zelfde netwerk: {others.join(', ')}</div>
 							{/if}
 						</div>
-						{#if a.ip.detail}<div class="muted small">{a.ip.detail}</div>{/if}
-						{#if a.mac}<div class="muted small mono">MAC {a.mac}</div>{/if}
-						{#if others.length}
-							<div class="muted small">Zelfde netwerk: {others.join(', ')}</div>
-						{/if}
-					</div>
-				{/each}
-			</section>
+					{/each}
+				</section>
+				<Snapshots vm={vm} busy={busy !== null} onChanged={() => load(vm!.id)} />
+			</div>
 		</div>
 	</div>
 {/if}
@@ -221,9 +226,15 @@
 		min-width: 0;
 		margin-left: 12px;
 	}
-	.side {
+	.side-col {
 		flex: 1 1 300px;
 		max-width: 380px;
+		display: flex;
+		flex-direction: column;
+		gap: 16px;
+		min-width: 0;
+	}
+	.side {
 		padding: 16px;
 		display: flex;
 		flex-direction: column;

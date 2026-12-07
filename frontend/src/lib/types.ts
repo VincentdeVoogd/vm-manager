@@ -91,3 +91,32 @@ export interface HostInfo {
 	hypervisor_reachable: boolean;
 	adapters: HostAdapter[];
 }
+
+export interface Snapshot {
+	id: string;
+	name: string;
+	description: string | null;
+	/** ISO-datum (UTC) */
+	created: string | null;
+	parent_id: string | null;
+	is_current: boolean;
+	/** false: vmrun kan hem niet eenduidig aanspreken ('/' in een naam) */
+	actionable: boolean;
+}
+
+/** Snapshot van een draaiende VM: bestaat al, maar VMware schrijft het geheugen nog weg. */
+export interface PendingSnapshot {
+	name: string;
+	/** ISO-datum (UTC) */
+	started: string;
+}
+
+export interface SnapshotList {
+	/** false bij versleutelde VM's */
+	supported: boolean;
+	current_id: string | null;
+	snapshots: Snapshot[];
+	pending: PendingSnapshot | null;
+	/** fout van een snapshot die op de achtergrond afliep (wordt één keer gemeld) */
+	background_error: string | null;
+}

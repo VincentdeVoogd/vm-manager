@@ -8,7 +8,7 @@ from __future__ import annotations
 from datetime import datetime
 from enum import StrEnum
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class PowerState(StrEnum):
@@ -117,6 +117,66 @@ class VMDetail(VMSummary):
     )
     adapters: list[Adapter] = []
     console: ConsoleInfo = ConsoleInfo(enabled=False)
+
+
+SNAPSHOT_ID_PATTERN = r"^[0-9]{1,10}$"
+
+
+class Snapshot(BaseModel):
+    id: str = Field(description="uid uit het .vmsd-bestand")
+    name: str
+    description: str | None = None
+    created: datetime | None = None
+    parent_id: str | None = None
+    is_current: bool = Field(description="De VM staat nu op (een toestand na) deze snapshot")
+    actionable: bool = Field(
+        default=True,
+        description="False als vmrun deze snapshot niet eenduidig kan aanspreken "
+        "(bv. een '/' in de naam van deze snapshot of een ouder)",
+    )
+
+
+class PendingSnapshot(BaseModel):
+    """Snapshot van een draaiende VM: de snapshot bestaat al, maar VMware schrijft het
+    geheugen nog weg (kan minuten duren). Andere acties op de VM wachten tot dat klaar is."""
+
+    name: str
+    started: datetime
+
+
+class SnapshotList(BaseModel):
+    supported: bool = Field(
+        default=True, description="False bij versleutelde VM's (vmrun vraagt dan het wachtwoord)"
+    )
+    current_id: str | None = None
+    snapshots: list[Snapshot] = Field(default=[], description="In aanmaakvolgorde")
+    pending: PendingSnapshot | None = None
+    background_error: str | None = Field(
+        default=None, description="Fout van een snapshot die op de achtergrond afliep (één keer)"
+    )
+
+
+class SnapshotCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+
+    @field_validator("name")
+    @classmethod
+    def _valid_name(cls, value: str) -> str:
+        # vmrun gebruikt "/" als padscheiding; "-" vooraan kan als optie gelezen worden.
+        if value != value.strip():
+            raise ValueError("geen spaties aan het begin of einde")
+        if "/" in value or '"' in value or "\\" in value:
+            raise ValueError('de tekens / \\ en " zijn niet toegestaan')
+        if value.startswith("-"):
+            raise ValueError("mag niet met '-' beginnen")
+        if not value.isprintable():
+            raise ValueError("alleen gewone tekens")
+        return value
+
+
+class SnapshotRevert(BaseModel):
+    # Terugzetten gooit de huidige toestand weg: expliciet bevestigen.
+    confirm: bool
 
 
 class NetworkMember(BaseModel):

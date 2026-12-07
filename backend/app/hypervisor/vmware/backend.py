@@ -7,6 +7,7 @@ import ipaddress
 import logging
 import time
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 
 from app.hypervisor.base import (
@@ -16,11 +17,13 @@ from app.hypervisor.base import (
     HypervisorBackend,
     HypervisorError,
     HypervisorUnavailable,
+    SnapshotNotFound,
     VMNotFound,
 )
 from app.hypervisor.vmware.netconfig import NatConfig, VMwareNetConfig
+from app.hypervisor.vmware.snapshots import VmsdInfo, read_vmsd
 from app.hypervisor.vmware.vmrest import VmrestClient, VmrestVM, VmrestVmnet
-from app.hypervisor.vmware.vmrun import Vmrun, normalize_path
+from app.hypervisor.vmware.vmrun import Vmrun, VmrunError, normalize_path
 from app.hypervisor.vmware.vmx import (
     VmxAdapter,
     VmxWriteError,
@@ -37,8 +40,11 @@ from app.models import (
     HostInfo,
     Network,
     NetworkType,
+    PendingSnapshot,
     PowerAction,
     PowerState,
+    Snapshot,
+    SnapshotList,
     VMDetail,
     VMSummary,
 )
@@ -155,6 +161,11 @@ class VMwareBackend(HypervisorBackend):
         self._vmnet_cache_seconds = vmnet_cache_seconds
         self._vmnet_cache: tuple[float, list[VmrestVmnet]] | None = None
         self._vmnet_lock = asyncio.Lock()
+        # Snapshots van draaiende VM's waarvan vmrun nog geheugen wegschrijft.
+        self._pending_snapshots: dict[str, tuple[PendingSnapshot, asyncio.Task[None]]] = {}
+        self._snapshot_errors: dict[str, str] = {}
+        self._snapshot_poll_seconds = 0.5
+        self._snapshot_appear_timeout = 120.0
 
     async def close(self) -> None:
         await self.vmrest.close()
@@ -422,6 +433,11 @@ class VMwareBackend(HypervisorBackend):
     # ---------- console (VNC) ----------
 
     def _lock_for(self, vm_id: str) -> asyncio.Lock:
+        if pending := self._pending_snapshots.get(vm_id):
+            raise ActionNotAllowed(
+                f"VMware schrijft het geheugen van snapshot '{pending[0].name}' nog weg; "
+                "wacht tot dat klaar is (kan enkele minuten duren)"
+            )
         lock = self._action_locks.setdefault(vm_id, asyncio.Lock())
         if lock.locked():
             raise ActionNotAllowed("Er loopt al een actie op deze VM; wacht tot die klaar is")
@@ -502,6 +518,141 @@ class VMwareBackend(HypervisorBackend):
         # We verbinden altijd via loopback, ook als VMware (verkeerd) op 0.0.0.0 luistert.
         return ConsoleTarget(host="127.0.0.1", port=cfg.port, password=cfg.password)
 
+    # ---------- snapshots (lezen uit .vmsd, wijzigen via vmrun) ----------
+
+    async def _snapshot_target(self, vm_id: str) -> tuple[Path, bool]:
+        """(.vmx-pad, versleuteld?) van een VM."""
+        vm = await self._find_vm(vm_id)
+        path = self._safe_vmx_path(vm)
+        return path, is_encrypted(await asyncio.to_thread(self._read_vmx, vm))
+
+    @staticmethod
+    async def _read_snapshots(vmx: Path) -> VmsdInfo:
+        try:
+            return await asyncio.to_thread(read_vmsd, vmx)
+        except OSError as exc:
+            raise HypervisorError(f"Snapshotbestand (.vmsd) niet leesbaar: {exc}") from exc
+
+    def _vmrun_required(self) -> Vmrun:
+        if self.vmrun is None:
+            raise HypervisorError("vmrun is niet geconfigureerd (nodig voor snapshots)")
+        return self.vmrun
+
+    async def _writable_snapshots(self, vm_id: str) -> tuple[Vmrun, Path, VmsdInfo]:
+        vmrun = self._vmrun_required()
+        path, encrypted = await self._snapshot_target(vm_id)
+        if encrypted:
+            raise ActionNotAllowed(_ENCRYPTED_SNAPSHOTS)
+        return vmrun, path, await self._read_snapshots(path)
+
+    @staticmethod
+    def _vmrun_path(info: VmsdInfo, snapshot_id: str) -> str:
+        if info.by_uid(snapshot_id) is None:
+            raise SnapshotNotFound(snapshot_id)
+        path = info.vmrun_path(snapshot_id)
+        if path is None:
+            raise ActionNotAllowed(
+                "vmrun kan deze snapshot niet eenduidig vinden (er staat een '/' in de naam "
+                "van de snapshot of een ouder). Hernoem hem in VMware Workstation."
+            )
+        return path
+
+    async def list_snapshots(self, vm_id: str) -> SnapshotList:
+        path, encrypted = await self._snapshot_target(vm_id)
+        if encrypted:
+            return SnapshotList(supported=False)
+        return self._with_background_state(vm_id, await self._read_snapshots(path))
+
+    def _with_background_state(self, vm_id: str, info: VmsdInfo) -> SnapshotList:
+        result = _snapshot_list(info)
+        if vm_id in self._pending_snapshots:
+            result.pending = self._pending_snapshots[vm_id][0]
+        result.background_error = self._snapshot_errors.pop(vm_id, None)
+        return result
+
+    async def create_snapshot(self, vm_id: str, name: str) -> SnapshotList:
+        """Bij een draaiende VM neemt VMware een "lazy snapshot": de snapshot staat er na
+        een seconde, maar het geheugen (bv. 2 GB) wordt daarna traag weggeschreven en
+        ``vmrun snapshot`` wacht daarop (gemeten: 3,5 min). Daarom wachten we alleen tot
+        de snapshot in de .vmsd staat; vmrun loopt verder op de achtergrond en houdt zolang
+        de lock van de VM vast."""
+        lock = self._lock_for(vm_id)
+        await lock.acquire()
+        handed_over = False
+        try:
+            vmrun, path, info = await self._writable_snapshots(vm_id)
+            if any(s.name == name for s in info.snapshots):
+                raise ActionNotAllowed(f"Er bestaat al een snapshot met de naam '{name}'")
+            known = {s.uid for s in info.snapshots}
+            task = asyncio.create_task(vmrun.snapshot(path, name))
+            appeared = await self._wait_for_new_snapshot(path, name, known, task)
+
+            if task.done():
+                if (exc := task.exception()) is not None:
+                    if isinstance(exc, VmrunError):
+                        raise ActionFailed(f"Snapshot maken mislukt: {exc}") from exc
+                    raise exc
+                return self._with_background_state(vm_id, await self._read_snapshots(path))
+
+            # vmrun schrijft nog geheugen weg: lock overdragen aan de achtergrondtaak.
+            pending = PendingSnapshot(name=name, started=datetime.now(UTC))
+            self._pending_snapshots[vm_id] = (pending, task)
+            task.add_done_callback(lambda t: self._snapshot_finished(vm_id, name, t, lock))
+            handed_over = True
+            return self._with_background_state(vm_id, appeared or await self._read_snapshots(path))
+        finally:
+            if not handed_over:
+                lock.release()
+
+    async def _wait_for_new_snapshot(
+        self, vmx: Path, name: str, known: set[str], task: asyncio.Task[None]
+    ) -> VmsdInfo | None:
+        """Wacht tot de nieuwe snapshot in de .vmsd staat, of tot vmrun klaar is."""
+        deadline = time.monotonic() + self._snapshot_appear_timeout
+        while time.monotonic() < deadline:
+            done, _ = await asyncio.wait({task}, timeout=self._snapshot_poll_seconds)
+            if done:
+                return None
+            info = await self._read_snapshots(vmx)
+            if any(s.uid not in known and s.name == name for s in info.snapshots):
+                return info
+        return None  # verschijnt niet op tijd: toch teruggeven, met "pending"
+
+    def _snapshot_finished(
+        self, vm_id: str, name: str, task: asyncio.Task[None], lock: asyncio.Lock
+    ) -> None:
+        self._pending_snapshots.pop(vm_id, None)
+        lock.release()
+        if task.cancelled():
+            return
+        if (exc := task.exception()) is not None:
+            log.warning("Snapshot '%s' van %s mislukte op de achtergrond: %s", name, vm_id, exc)
+            self._snapshot_errors[vm_id] = f"Snapshot '{name}' afronden mislukt: {exc}"
+        else:
+            log.info("Snapshot '%s' van %s volledig weggeschreven", name, vm_id)
+
+    async def revert_snapshot(self, vm_id: str, snapshot_id: str) -> SnapshotList:
+        async with self._lock_for(vm_id):
+            vmrun, path, info = await self._writable_snapshots(vm_id)
+            target = self._vmrun_path(info, snapshot_id)
+            try:
+                await vmrun.revert_to_snapshot(path, target)
+            except VmrunError as exc:
+                raise ActionFailed(f"Terugzetten mislukt: {exc}") from exc
+            return _snapshot_list(await self._read_snapshots(path))
+
+    async def delete_snapshot(
+        self, vm_id: str, snapshot_id: str, *, with_children: bool = False
+    ) -> SnapshotList:
+        async with self._lock_for(vm_id):
+            vmrun, path, info = await self._writable_snapshots(vm_id)
+            target = self._vmrun_path(info, snapshot_id)
+            try:
+                await vmrun.delete_snapshot(path, target, with_children=with_children)
+            except VmrunError as exc:
+                raise ActionFailed(f"Verwijderen mislukt: {exc}") from exc
+            return _snapshot_list(await self._read_snapshots(path))
+
     async def get_host_info(self) -> HostInfo:
         hostname, os_name = host_basics()
         reachable, adapters = await asyncio.gather(
@@ -514,6 +665,30 @@ class VMwareBackend(HypervisorBackend):
             hypervisor_reachable=reachable,
             adapters=adapters,
         )
+
+
+_ENCRYPTED_SNAPSHOTS = (
+    "Versleutelde VM: vmrun vraagt dan het VM-wachtwoord. "
+    "Beheer snapshots in VMware Workstation zelf (VM → Snapshot)."
+)
+
+
+def _snapshot_list(info: VmsdInfo) -> SnapshotList:
+    return SnapshotList(
+        current_id=info.current_uid,
+        snapshots=[
+            Snapshot(
+                id=s.uid,
+                name=s.name,
+                description=s.description,
+                created=s.created,
+                parent_id=s.parent_uid,
+                is_current=s.uid == info.current_uid,
+                actionable=info.vmrun_path(s.uid) is not None,
+            )
+            for s in info.snapshots
+        ],
+    )
 
 
 def _console_info(vmx: dict[str, str]) -> ConsoleInfo:

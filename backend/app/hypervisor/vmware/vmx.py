@@ -211,7 +211,7 @@ class VncConfig:
 
     @property
     def local_only(self) -> bool:
-        """Zonder vnc.ip luistert VMware op 0.0.0.0 én [::] (zelf gemeten met WS 17)."""
+        """Zonder vnc.ip luistert VMware op 0.0.0.0 én [::] (gemeten, WS 26.0.1)."""
         if not self.ip:
             return False
         try:

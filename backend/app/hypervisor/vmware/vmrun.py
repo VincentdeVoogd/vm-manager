@@ -32,7 +32,8 @@ class Vmrun:
         self.exe = exe
         self.timeout = timeout
 
-    def _run_sync(self, *args: str) -> str:
+    def _run_sync(self, *args: str, timeout: float | None = None) -> str:
+        timeout = timeout or self.timeout
         cmd = [str(self.exe), "-T", "ws", *args]
         try:
             proc = subprocess.run(  # noqa: S603 - vaste exe, argumentenlijst, geen shell
@@ -41,14 +42,14 @@ class Vmrun:
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=self.timeout,
+                timeout=timeout,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 check=False,
             )
         except FileNotFoundError as exc:
             raise HypervisorUnavailable(f"vmrun niet gevonden op {self.exe}") from exc
         except subprocess.TimeoutExpired as exc:
-            raise VmrunError(f"vmrun {args[0]} duurde langer dan {self.timeout:.0f}s") from exc
+            raise VmrunError(f"vmrun {args[0]} duurde langer dan {timeout:.0f}s") from exc
         output = (proc.stdout or "") + (proc.stderr or "")
         if proc.returncode != 0:
             message = output.strip().removeprefix("Error:").strip() or f"exitcode {proc.returncode}"
@@ -56,8 +57,8 @@ class Vmrun:
             raise VmrunError(message)
         return output
 
-    async def run(self, *args: str) -> str:
-        return await asyncio.to_thread(self._run_sync, *args)
+    async def run(self, *args: str, timeout: float | None = None) -> str:
+        return await asyncio.to_thread(lambda: self._run_sync(*args, timeout=timeout))
 
     async def list_running(self) -> set[str]:
         """Genormaliseerde paden van alle draaiende VM's (werkt ook voor versleutelde VM's)."""
@@ -82,3 +83,21 @@ class Vmrun:
 
     async def unpause(self, vmx: Path) -> None:
         await self.run("unpause", str(vmx))
+
+    # ---------- snapshots ----------
+    # Een snapshot wordt aangeduid met zijn pad in de boom: "basis/na update".
+    # Snapshots (met geheugen) en verwijderen (schijven samenvoegen) kunnen lang duren.
+
+    SNAPSHOT_TIMEOUT = 900.0
+
+    async def snapshot(self, vmx: Path, name: str) -> None:
+        await self.run("snapshot", str(vmx), name, timeout=self.SNAPSHOT_TIMEOUT)
+
+    async def revert_to_snapshot(self, vmx: Path, path: str) -> None:
+        await self.run("revertToSnapshot", str(vmx), path, timeout=self.SNAPSHOT_TIMEOUT)
+
+    async def delete_snapshot(self, vmx: Path, path: str, *, with_children: bool) -> None:
+        args = ["deleteSnapshot", str(vmx), path]
+        if with_children:
+            args.append("andDeleteChildren")
+        await self.run(*args, timeout=self.SNAPSHOT_TIMEOUT)

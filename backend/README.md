@@ -60,13 +60,31 @@ het Workstation-venster (via vmrun).
 - `enable`/`disable` alleen als de VM **uit** staat (niet bij suspend) en niet versleuteld is.
   Eerst een backup: `<naam>.vmx.vmm-backup-<datum>-<tijd>`. Zet altijd
   `RemoteDisplay.vnc.ip = "127.0.0.1"`: zonder die sleutel luistert VMware op 0.0.0.0 én [::]
-  (gemeten met Workstation 17). Kiest een vrije poort (5901–5999) en een willekeurig wachtwoord
+  (gemeten met Workstation 26.0.1). Kiest een vrije poort (5901–5999) en een willekeurig wachtwoord
   van 8 tekens (VNC gebruikt er maar 8).
 - De WebSocket heeft geen Bearer-token (kan een browser niet meesturen), maar een eenmalig
   ticket gebonden aan de VM, plus een Origin-check (alleen de eigen frontend). De proxy
   verbindt altijd met 127.0.0.1.
 - Het VNC-wachtwoord staat leesbaar in de `.vmx` (zo bewaart VMware het zelf); de backend
   geeft het alleen via de API met token, en logt het nooit.
+
+## Snapshots (mijlpaal 5)
+
+| Endpoint | Inhoud |
+|---|---|
+| `GET /api/vms/{id}/snapshots` | boom (id, naam, datum, ouder, "huidig") + eventueel `pending` |
+| `POST /api/vms/{id}/snapshots` | body `{"name": "..."}` → 201 |
+| `POST /api/vms/{id}/snapshots/{sid}/revert` | body `{"confirm": true}` |
+| `DELETE /api/vms/{id}/snapshots/{sid}?with_children=false` | verwijderen |
+
+- Lezen uit de `.vmsd` (alleen lezen); wijzigen altijd via `vmrun`. vmrun spreekt een
+  snapshot aan met zijn pad (`basis/na update`), dus namen zonder `/`, `\` of `"`.
+- **Draaiende VM**: VMware neemt een "lazy snapshot". De snapshot staat er na ±1 s, maar het
+  geheugen wordt daarna traag weggeschreven (gemeten: 2 GB RAM ≈ 3,5 min) en `vmrun` wacht
+  daarop. De backend antwoordt zodra de snapshot in de `.vmsd` staat, met `pending`; vmrun
+  loopt op de achtergrond verder en blokkeert zolang andere acties op die VM (409).
+  Een fout op de achtergrond komt één keer mee als `background_error`.
+- Versleutelde VM's: `supported: false` (vmrun vraagt dan het VM-wachtwoord).
 
 ## Testen
 

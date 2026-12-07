@@ -18,9 +18,10 @@ from app.hypervisor.base import (
     HypervisorBackend,
     HypervisorError,
     HypervisorUnavailable,
+    SnapshotNotFound,
     VMNotFound,
 )
-from app.routers import console, host, networks, vms
+from app.routers import console, host, networks, snapshots, vms
 from app.security import require_token
 from app.services.console import TicketStore
 
@@ -95,7 +96,8 @@ def create_app(
     )
 
     @app.exception_handler(VMNotFound)
-    async def _not_found(_: Request, exc: VMNotFound) -> JSONResponse:
+    @app.exception_handler(SnapshotNotFound)
+    async def _not_found(_: Request, exc: HypervisorError) -> JSONResponse:
         return JSONResponse(status_code=404, content={"detail": str(exc)})
 
     @app.exception_handler(ActionNotAllowed)
@@ -124,6 +126,7 @@ def create_app(
     api.include_router(networks.router)
     api.include_router(host.router)
     api.include_router(console.router)
+    api.include_router(snapshots.router)
     app.include_router(api)
     app.include_router(console.ws_router)  # eigen controle: ticket + Origin
     return app

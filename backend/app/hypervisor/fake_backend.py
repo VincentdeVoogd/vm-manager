@@ -3,8 +3,15 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from datetime import UTC, datetime
 
-from app.hypervisor.base import ActionNotAllowed, ConsoleTarget, HypervisorBackend, VMNotFound
+from app.hypervisor.base import (
+    ActionNotAllowed,
+    ConsoleTarget,
+    HypervisorBackend,
+    SnapshotNotFound,
+    VMNotFound,
+)
 from app.models import (
     Adapter,
     ConsoleInfo,
@@ -16,6 +23,8 @@ from app.models import (
     NetworkType,
     PowerAction,
     PowerState,
+    Snapshot,
+    SnapshotList,
     VMDetail,
     VMSummary,
 )
@@ -135,6 +144,14 @@ class FakeBackend(HypervisorBackend):
         self._vms = {vm.id: vm for vm in (vms if vms is not None else _default_vms())}
         # Echte VNC-servers (bv. in tests) per VM-id; standaard heeft de nep-backend er geen.
         self._console_targets = console_targets or {}
+        # Snapshots per VM: (lijst in aanmaakvolgorde, huidige id)
+        self._snapshots: dict[str, tuple[list[Snapshot], str | None]] = {
+            vm_id: ([], None) for vm_id in self._vms
+        }
+        self._next_snapshot_id = 1
+        if "FAKEKALI00001" in self._vms:
+            self._add_snapshot("FAKEKALI00001", "Schone installatie", datetime(2026, 11, 2, 9, 30))
+            self._add_snapshot("FAKEKALI00001", "Tools + updates", datetime(2026, 11, 20, 14, 5))
 
     def _vm(self, vm_id: str) -> VMDetail:
         if vm_id not in self._vms:
@@ -187,6 +204,75 @@ class FakeBackend(HypervisorBackend):
         if vm_id not in self._console_targets:
             raise ActionNotAllowed("De nep-backend heeft geen echte VNC-server")
         return self._console_targets[vm_id]
+
+    # ---------- snapshots (in geheugen) ----------
+
+    def _add_snapshot(self, vm_id: str, name: str, created: datetime | None = None) -> None:
+        snaps, current = self._snapshots[vm_id]
+        snap_id = str(self._next_snapshot_id)
+        self._next_snapshot_id += 1
+        created = (created or datetime.now()).astimezone(UTC)
+        snaps.append(
+            Snapshot(id=snap_id, name=name, created=created, parent_id=current, is_current=False)
+        )
+        self._snapshots[vm_id] = (snaps, snap_id)
+
+    def _snapshot_list(self, vm_id: str) -> SnapshotList:
+        self._vm(vm_id)
+        snaps, current = self._snapshots[vm_id]
+        return SnapshotList(
+            current_id=current,
+            snapshots=[s.model_copy(update={"is_current": s.id == current}) for s in snaps],
+        )
+
+    def _find_snapshot(self, vm_id: str, snapshot_id: str) -> Snapshot:
+        snaps, _ = self._snapshots[vm_id]
+        for s in snaps:
+            if s.id == snapshot_id:
+                return s
+        raise SnapshotNotFound(snapshot_id)
+
+    async def list_snapshots(self, vm_id: str) -> SnapshotList:
+        return self._snapshot_list(vm_id)
+
+    async def create_snapshot(self, vm_id: str, name: str) -> SnapshotList:
+        self._vm(vm_id)
+        if any(s.name == name for s in self._snapshots[vm_id][0]):
+            raise ActionNotAllowed(f"Er bestaat al een snapshot met de naam '{name}'")
+        self._add_snapshot(vm_id, name)
+        return self._snapshot_list(vm_id)
+
+    async def revert_snapshot(self, vm_id: str, snapshot_id: str) -> SnapshotList:
+        self._vm(vm_id)
+        self._find_snapshot(vm_id, snapshot_id)
+        snaps, _ = self._snapshots[vm_id]
+        self._snapshots[vm_id] = (snaps, snapshot_id)
+        return self._snapshot_list(vm_id)
+
+    async def delete_snapshot(
+        self, vm_id: str, snapshot_id: str, *, with_children: bool = False
+    ) -> SnapshotList:
+        self._vm(vm_id)
+        target = self._find_snapshot(vm_id, snapshot_id)
+        snaps, current = self._snapshots[vm_id]
+        doomed = {snapshot_id}
+        if with_children:
+            changed = True
+            while changed:
+                new = {s.id for s in snaps if s.parent_id in doomed} - doomed
+                doomed |= new
+                changed = bool(new)
+        kept = [
+            s.model_copy(update={"parent_id": target.parent_id})
+            if s.parent_id == snapshot_id
+            else s
+            for s in snaps
+            if s.id not in doomed
+        ]
+        if current in doomed:
+            current = target.parent_id
+        self._snapshots[vm_id] = (kept, current)
+        return self._snapshot_list(vm_id)
 
     async def list_networks(self) -> list[Network]:
         return build_networks(_NETWORKS, list(self._vms.values()))

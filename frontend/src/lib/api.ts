@@ -7,6 +7,7 @@ import type {
 	HostInfo,
 	Network,
 	PowerAction,
+	SnapshotList,
 	VMDetail,
 	VMSummary
 } from './types';
@@ -80,6 +81,21 @@ export function createApi(token: string, fetchFn: FetchFn = fetch, base = '/api'
 		consoleSession: (id: string) =>
 			request<ConsoleSession>(`${vmPath(id)}/console/session`, {
 				method: 'POST'
+			}),
+		listSnapshots: (id: string) => request<SnapshotList>(`${vmPath(id)}/snapshots`),
+		createSnapshot: (id: string, name: string) =>
+			request<SnapshotList>(`${vmPath(id)}/snapshots`, {
+				method: 'POST',
+				body: JSON.stringify({ name })
+			}),
+		revertSnapshot: (id: string, snapshotId: string) =>
+			request<SnapshotList>(
+				`${vmPath(id)}/snapshots/${encodeURIComponent(snapshotId)}/revert`,
+				{ method: 'POST', body: JSON.stringify({ confirm: true }) }
+			),
+		deleteSnapshot: (id: string, snapshotId: string) =>
+			request<SnapshotList>(`${vmPath(id)}/snapshots/${encodeURIComponent(snapshotId)}`, {
+				method: 'DELETE'
 			}),
 		listNetworks: () => request<Network[]>('/networks'),
 		getHost: () => request<HostInfo>('/host')

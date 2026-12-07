@@ -9,6 +9,8 @@ from app.config import Settings
 from app.hypervisor.fake_backend import FakeBackend
 from app.main import create_app
 
+pytest_plugins = ["tests.vmware_fixtures"]
+
 FIXTURES = Path(__file__).parent / "fixtures"
 TOKEN = "test-token-123"
 
