@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { actionsFor, GUEST_ACTIONS, guestFamily, typeEvents, untypable } from './guest';
+import {
+	actionsFor,
+	GUEST_ACTIONS,
+	guestFamily,
+	normalizePaste,
+	pasteEvents,
+	typeEvents,
+	untypable
+} from './guest';
 
 /** Leesbare weergave: "Shift+KeyA" per aanslag (alleen de 'down' van de gewone toets). */
 function strokes(text: string, layout: 'us' | 'be'): string[] {
@@ -58,6 +66,31 @@ describe('typen in de gast', () => {
 			expect(untypable(action.command!, 'us'), action.id).toEqual([]);
 			expect(untypable(action.command!, 'be'), action.id).toEqual([]);
 		}
+	});
+});
+
+describe('plakken als toetsaanslagen', () => {
+	const codes = (text: string) =>
+		pasteEvents(text, 'us')
+			.events.filter((e) => e.down)
+			.map((e) => e.key.code);
+
+	it('Enter en Tab als echte toetsen, Windows-regeleinden telt één keer', () => {
+		expect(codes('a\r\nb\tc')).toEqual(['KeyA', 'Enter', 'KeyB', 'Tab', 'KeyC']);
+		expect(pasteEvents('x\ny\n', 'us').enters).toBe(2);
+	});
+
+	it('"slimme" aanhalingstekens en harde spaties worden gewone tekens', () => {
+		expect(normalizePaste('“echo” ‘hi’ – a b…')).toBe('"echo" \'hi\' - a b...');
+	});
+
+	it('slaat onbekende tekens over en meldt ze', () => {
+		const plan = pasteEvents('aé€b', 'us');
+		expect(plan.skipped).toEqual(['é', '€']);
+		expect(plan.chars).toBe(2);
+		expect(pasteEvents('A\n', 'us').chars).toBe(2); // Shift telt niet, Enter wel
+		expect(plan.events.filter((e) => e.down).map((e) => e.key.code)).toEqual(['KeyA', 'KeyB']);
+		expect(pasteEvents('é', 'be').skipped).toEqual([]);
 	});
 });
 

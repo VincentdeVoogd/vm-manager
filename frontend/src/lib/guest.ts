@@ -146,20 +146,85 @@ export function untypable(text: string, layout: GuestLayout): string[] {
 	return [...new Set([...text].filter((c) => !CHAR_MAPS[layout].has(c)))];
 }
 
+export type KeyEvent = { key: Key; down: boolean };
+
+function pushChar(events: KeyEvent[], ch: string, layout: GuestLayout): void {
+	const stroke = CHAR_MAPS[layout].get(ch)!;
+	const key: Key = { keysym: US_KEYSYM[stroke.code], code: stroke.code };
+	const mods = [stroke.shift && SHIFT, stroke.altgr && ALTGR].filter(Boolean) as Key[];
+	for (const m of mods) events.push({ key: m, down: true });
+	events.push({ key, down: true }, { key, down: false });
+	for (const m of [...mods].reverse()) events.push({ key: m, down: false });
+}
+
 /** Toetsaanslagen (indrukken/loslaten) om `text` te typen in een gast met deze indeling. */
-export function typeEvents(text: string, layout: GuestLayout): { key: Key; down: boolean }[] {
+export function typeEvents(text: string, layout: GuestLayout): KeyEvent[] {
 	const missing = untypable(text, layout);
 	if (missing.length) throw new Error(`Niet te typen in deze indeling: ${missing.join(' ')}`);
-	const events: { key: Key; down: boolean }[] = [];
-	for (const ch of text) {
-		const stroke = CHAR_MAPS[layout].get(ch)!;
-		const key: Key = { keysym: US_KEYSYM[stroke.code], code: stroke.code };
-		const mods = [stroke.shift && SHIFT, stroke.altgr && ALTGR].filter(Boolean) as Key[];
-		for (const m of mods) events.push({ key: m, down: true });
-		events.push({ key, down: true }, { key, down: false });
-		for (const m of [...mods].reverse()) events.push({ key: m, down: false });
-	}
+	const events: KeyEvent[] = [];
+	for (const ch of text) pushChar(events, ch, layout);
 	return events;
+}
+
+// ---- plakken (zonder VMware Tools) ----
+// Zonder Tools kent VMware het klembord van de gast niet. Plakken doen we daarom door de
+// tekst als toetsaanslagen te typen, net als bij "Gast instellen".
+
+const ENTER: Key = { keysym: 0xff0d, code: 'Enter' };
+const TAB: Key = { keysym: 0xff09, code: 'Tab' };
+
+/** Langer typen duurt te lang (± 15 ms per teken) en is meestal een vergissing. */
+export const MAX_PASTE = 5000;
+
+/** Tekens uit tekstverwerkers en websites die op een toetsenbord niet bestaan. */
+const LOOKALIKES: Record<string, string> = {
+	' ': ' ', // harde spatie
+	'‘': "'",
+	'’': "'",
+	'“': '"',
+	'”': '"',
+	'–': '-',
+	'—': '-',
+	'…': '...'
+};
+
+/** Windows-regeleinden → \n, "slimme" aanhalingstekens → gewone. */
+export function normalizePaste(text: string): string {
+	return text
+		.replace(/\r\n?/g, '\n')
+		.replace(/[ ‘’“”–—…]/g, (c) => LOOKALIKES[c]);
+}
+
+export interface PastePlan {
+	events: KeyEvent[];
+	/** Tekens die in deze indeling niet te typen zijn: die slaan we over. */
+	skipped: string[];
+	/** Aantal tekens dat getypt wordt (Enter en Tab tellen mee, Shift/AltGr niet). */
+	chars: number;
+	/** Aantal Enters: in een terminal voert elke Enter een regel uit. */
+	enters: number;
+}
+
+/** Tekst plakken als toetsaanslagen; Enter en Tab als echte toetsen. */
+export function pasteEvents(text: string, layout: GuestLayout): PastePlan {
+	const events: KeyEvent[] = [];
+	const skipped = new Set<string>();
+	let enters = 0;
+	let chars = 0;
+	for (const ch of normalizePaste(text)) {
+		const special = ch === '\n' ? ENTER : ch === '\t' ? TAB : null;
+		if (special) {
+			events.push({ key: special, down: true }, { key: special, down: false });
+			if (special === ENTER) enters++;
+		} else if (CHAR_MAPS[layout].has(ch)) {
+			pushChar(events, ch, layout);
+		} else {
+			skipped.add(ch);
+			continue;
+		}
+		chars++;
+	}
+	return { events, skipped: [...skipped], chars, enters };
 }
 
 /** Familie van het besturingssysteem, uit het guestOS van VMware (bv. "debian12-64"). */

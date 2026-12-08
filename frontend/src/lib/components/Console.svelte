@@ -22,6 +22,8 @@
 		FAMILY_LABEL,
 		GUEST_LAYOUTS,
 		guestFamily,
+		MAX_PASTE,
+		pasteEvents,
 		typeEvents,
 		type GuestAction,
 		type GuestLayout
@@ -286,6 +288,61 @@
 		rfb.focus();
 	}
 
+	// ---- plakken (zonder VMware Tools: als toetsaanslagen) ----
+	let pasteOpen = $state(false);
+	let pasteText = $state('');
+	let pasteEl = $state<HTMLTextAreaElement>();
+	let typed = $state(0);
+	let stopTyping = false;
+	const pastePlan = $derived(pasteEvents(pasteText.slice(0, MAX_PASTE), guestLayout));
+	const pasteChars = $derived(pastePlan.chars);
+
+	async function openPaste() {
+		keysOpen = false;
+		guestOpen = false;
+		if (pasteOpen) {
+			pasteOpen = false;
+			return;
+		}
+		pasteOpen = true;
+		try {
+			// Lukt niet overal (toestemming); dan plak je zelf met Ctrl+V in het tekstvak.
+			pasteText = await navigator.clipboard.readText();
+		} catch {
+			pasteText = '';
+		}
+		pasteEl?.focus();
+		pasteEl?.select();
+	}
+
+	async function typePaste() {
+		if (!rfb || !pasteChars) return;
+		const { events } = pastePlan;
+		pasteOpen = false;
+		guestNote = null;
+		typing = true;
+		typed = 0;
+		stopTyping = false;
+		rfb.focus();
+		try {
+			for (const { key, down } of events) {
+				if (stopTyping || !rfb) break;
+				rfb.sendKey(key.keysym, key.code, down);
+				if (!down && !key.code.startsWith('Shift') && key.code !== 'AltRight') {
+					typed++;
+					await pause(12);
+				}
+			}
+		} finally {
+			// Nooit een Shift of AltGr ingedrukt laten na stoppen.
+			rfb?.sendKey(0xffe1, 'ShiftLeft', false);
+			rfb?.sendKey(0xffea, 'AltRight', false);
+			typing = false;
+		}
+		if (stopTyping) guestNote = { text: `Gestopt na ${typed} van ${pasteChars} tekens.` };
+		rfb?.focus();
+	}
+
 	function onPointerLeave(e: PointerEvent) {
 		// "Muis automatisch vrijgeven": verlaat de muis de console, dan gaat ook het
 		// toetsenbord terug naar de app (geen Ctrl+Alt nodig).
@@ -304,12 +361,14 @@
 		const target = e.target as Element;
 		if (keysOpen && !target.closest('.keys')) keysOpen = false;
 		if (guestOpen && !target.closest('.guest')) guestOpen = false;
+		if (pasteOpen && !target.closest('.paste')) pasteOpen = false;
 	}
 
 	function onWindowKeydown(e: KeyboardEvent) {
 		if (e.key === 'Escape') {
 			keysOpen = false;
 			guestOpen = false;
+			pasteOpen = false;
 		}
 	}
 
@@ -429,6 +488,9 @@
 		</label>
 
 		<div class="bar-right">
+			{#if typing && typed > 0}
+				<button class="bar-btn" onclick={() => (stopTyping = true)}>Stop typen ({typed}/{pasteChars})</button>
+			{/if}
 			<div class="keys guest">
 				<button
 					class="bar-btn"
@@ -438,6 +500,7 @@
 					title="Commando's in de VM laten typen: toetsenbord op Belgisch, VMware Tools installeren"
 					onclick={() => {
 						keysOpen = false;
+						pasteOpen = false;
 						guestOpen = !guestOpen;
 					}}>{typing ? 'Bezig met typen…' : 'Gast instellen ▾'}</button
 				>
@@ -475,6 +538,7 @@
 					disabled={status !== 'connected'}
 					onclick={() => {
 						guestOpen = false;
+						pasteOpen = false;
 						keysOpen = !keysOpen;
 					}}>Toetsen ▾</button
 				>
@@ -489,6 +553,63 @@
 								</button>
 							{/each}
 						{/each}
+					</div>
+				{/if}
+			</div>
+			<div class="keys paste">
+				<button
+					class="bar-btn"
+					aria-haspopup="dialog"
+					aria-expanded={pasteOpen}
+					disabled={status !== 'connected' || typing}
+					title="Tekst van je pc in de VM plakken: werkt zonder VMware Tools (wordt getypt)"
+					onclick={openPaste}>Plakken ▾</button
+				>
+				{#if pasteOpen}
+					<div class="menu paste-menu" role="dialog" aria-label="Tekst in de VM plakken">
+						<label class="paste-label" for="paste-{vm.id}">
+							Wordt in de VM getypt, waar de cursor staat (geen VMware Tools nodig).
+						</label>
+						<textarea
+							id="paste-{vm.id}"
+							class="paste-text"
+							rows="6"
+							spellcheck="false"
+							placeholder="Plak hier je tekst (Ctrl+V)"
+							bind:this={pasteEl}
+							bind:value={pasteText}
+						></textarea>
+						<div class="layout-row" role="group" aria-label="Indeling van de gast">
+							<span>Gast typt in</span>
+							{#each GUEST_LAYOUTS as opt (opt.layout)}
+								<button
+									class="seg small"
+									title={opt.title}
+									aria-pressed={guestLayout === opt.layout}
+									onclick={() => setGuestLayout(opt.layout)}>{opt.label}</button
+								>
+							{/each}
+							<small class="paste-count">{pasteChars} tekens</small>
+						</div>
+						{#if pasteText.length > MAX_PASTE}
+							<p class="paste-warn">Te lang: alleen de eerste {MAX_PASTE} tekens worden getypt.</p>
+						{/if}
+						{#if pastePlan.enters > 0}
+							<p class="paste-warn">
+								Bevat {pastePlan.enters}× Enter: in een terminal wordt elke regel meteen uitgevoerd.
+							</p>
+						{/if}
+						{#if pastePlan.skipped.length}
+							<p class="paste-warn">
+								Niet te typen in deze indeling, wordt overgeslagen: {pastePlan.skipped.join(' ')}
+							</p>
+						{/if}
+						<div class="paste-actions">
+							<button class="btn small" onclick={() => (pasteOpen = false)}>Annuleren</button>
+							<button class="btn small primary" disabled={!pasteChars} onclick={typePaste}
+								>Typen in VM</button
+							>
+						</div>
 					</div>
 				{/if}
 			</div>
@@ -807,6 +928,47 @@
 		width: 380px;
 		max-height: 70vh;
 		overflow-y: auto;
+	}
+	.paste-menu {
+		width: 380px;
+		max-width: calc(100vw - 32px);
+		padding: 8px;
+		gap: 6px;
+	}
+	.paste-label {
+		font-size: 12px;
+		color: var(--muted);
+		padding: 0 2px;
+	}
+	.paste-text {
+		width: 100%;
+		box-sizing: border-box;
+		resize: vertical;
+		font-family: var(--font-mono, 'JetBrains Mono', monospace);
+		font-size: 12px;
+		padding: 6px 8px;
+		color: var(--text);
+		background: var(--surface);
+		border: 1px solid var(--border);
+		border-radius: 6px;
+	}
+	.paste-count {
+		margin-left: 8px;
+		font-size: 12px;
+	}
+	.paste-warn {
+		margin: 0;
+		padding: 6px 8px;
+		font-size: 12px;
+		border-radius: 6px;
+		background: var(--warning-bg);
+		border: 1px solid var(--warning-border);
+		color: var(--warning-fg);
+	}
+	.paste-actions {
+		display: flex;
+		justify-content: flex-end;
+		gap: 6px;
 	}
 	.layout-row {
 		display: flex;
