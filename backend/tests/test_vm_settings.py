@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
 from app.hypervisor.base import ActionNotAllowed
-from app.hypervisor.vmware.settings import SettingsError, settings_from_vmx, settings_updates
+from app.hypervisor.vmware.settings import (
+    SettingsError,
+    settings_from_vmx,
+    settings_updates,
+    vmrest_nic_target,
+)
 from app.hypervisor.vmware.vmx import parse_vmx, read_vmx, update_vmx_text
 from app.models import AdapterSetting, VMSettings
 from tests.vmware_fixtures import KALI
@@ -188,9 +194,57 @@ async def test_update_writes_vmx_with_backup(backend, mock_vmrest, vm_dir) -> No
 async def test_update_refuses_running_vm(backend, mock_vmrest, vm_dir) -> None:
     before = (vm_dir / "kali.vmx").read_bytes()
     current = await backend.get_settings(KALI)
-    with pytest.raises(ActionNotAllowed, match="uit staat"):
+    with pytest.raises(ActionNotAllowed, match="Terwijl de VM draait"):
         await backend.update_settings(KALI, _with(current, cpus=2))
     assert (vm_dir / "kali.vmx").read_bytes() == before
+
+
+# ---------- netwerk wisselen terwijl de VM draait (via vmrest) ----------
+
+KALI_NICS = {
+    "num": 2,
+    "nics": [
+        # vmrest telt vanaf 1; koppelen gebeurt op MAC, niet op volgorde
+        {"index": 2, "type": "bridged", "vmnet": "vmnet0", "macAddress": "00:0c:29:cc:00:02"},
+        {"index": 1, "type": "custom", "vmnet": "vmnet2", "macAddress": "00:0c:29:cc:00:01"},
+    ],
+}
+
+
+def test_vmrest_nic_target() -> None:
+    assert vmrest_nic_target("vmnet0", "vmnet3") == ("bridged", "")
+    assert vmrest_nic_target("vmnet3", "vmnet3") == ("nat", "")
+    assert vmrest_nic_target("vmnet1", "vmnet3") == ("hostonly", "")
+    assert vmrest_nic_target("vmnet5", "vmnet3") == ("custom", "vmnet5")
+
+
+async def test_running_vm_lists_live_networks(backend, mock_vmrest) -> None:
+    settings = await backend.get_settings(KALI)
+    # bridged + wat vmrest kent (VMnets met host-adapter)
+    assert settings.live_networks == ["vmnet0", "vmnet1", "vmnet3"]
+
+
+async def test_switch_network_while_running(backend, mock_vmrest, vm_dir) -> None:
+    mock_vmrest.get(f"/vms/{KALI}/nic").respond(json=KALI_NICS)
+    put = mock_vmrest.put(f"/vms/{KALI}/nic/1").respond(json={})
+    current = await backend.get_settings(KALI)
+    adapters = [a.model_copy() for a in current.adapters]
+    adapters[0].network_id = "vmnet1"  # eth0: VMnet2 -> host-only
+    await backend.update_settings(KALI, _with(current, adapters=adapters))
+    assert put.called
+    assert json.loads(put.calls.last.request.content) == {"type": "hostonly", "vmnet": ""}
+    # VMware past de .vmx zelf aan: wij schrijven niets (dus ook geen backup).
+    assert not list(vm_dir.glob("kali.vmx.vmm-backup-*"))
+
+
+async def test_switch_while_running_only_to_live_networks(backend, mock_vmrest) -> None:
+    current = await backend.get_settings(KALI)
+    adapters = [a.model_copy() for a in current.adapters]
+    adapters[1].network_id = "vmnet2"  # intern VMnet zonder host-adapter: kent vmrest niet
+    with pytest.raises(ActionNotAllowed, match="alleen als de VM uit staat"):
+        await backend.update_settings(KALI, _with(current, adapters=adapters))
+    with pytest.raises(ActionNotAllowed, match="Terwijl de VM draait"):
+        await backend.update_settings(KALI, _with(current, adapters=current.adapters[:1]))
 
 
 async def test_update_checks_iso_file(backend, mock_vmrest, vm_dir, tmp_path) -> None:
@@ -227,7 +281,9 @@ def test_api_settings_roundtrip(client: TestClient) -> None:
 
 def test_api_settings_refused_when_running_or_invalid(client: TestClient) -> None:
     running = client.get("/api/vms/FAKEPFSENSE01/settings").json()
-    assert client.put("/api/vms/FAKEPFSENSE01/settings", json=running).status_code == 409
+    assert running["live_networks"]  # draait: alleen netwerk wisselen
+    changed = running | {"cpus": running["cpus"] + 1}
+    assert client.put("/api/vms/FAKEPFSENSE01/settings", json=changed).status_code == 409
     off = client.get("/api/vms/FAKEWIN110001/settings").json()
     bad = off | {"adapters": [{"network_id": "vmnet77"}]}
     assert client.put("/api/vms/FAKEWIN110001/settings", json=bad).status_code == 409

@@ -18,6 +18,7 @@
 		type ActionButton
 	} from '#lib/format.ts';
 	import { vmStore } from '#lib/state.svelte.ts';
+	import { isVmDrag, VM_DRAG_TYPE } from '#lib/split.ts';
 	import { layout } from '#lib/ui.svelte.ts';
 	import type { Network, VMDetail } from '#lib/types.ts';
 	import { goto } from '$app/navigation';
@@ -127,6 +128,26 @@
 		}
 	}
 
+	// ---- een VM uit de zijbalk op dit scherm slepen = naast elkaar zetten ----
+	let dropping = $state(false);
+	function onDragOver(e: DragEvent) {
+		if (!isVmDrag(e)) return;
+		e.preventDefault();
+		if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+		dropping = true;
+	}
+	function onDragLeave(e: DragEvent) {
+		const to = e.relatedTarget as Node | null;
+		if (!to || !(e.currentTarget as Node).contains(to)) dropping = false;
+	}
+	function onDrop(e: DragEvent) {
+		dropping = false;
+		const other = e.dataTransfer?.getData(VM_DRAG_TYPE);
+		if (!vm || !other || other === vm.id) return;
+		e.preventDefault();
+		void goto(`${resolve('/machines/split')}?vms=${vm.id},${other}`);
+	}
+
 	function toolsLabel(v: VMDetail): string {
 		if (v.encrypted) return 'onbekend (versleutelde VM)';
 		if (v.tools_running == null)
@@ -168,12 +189,14 @@
 			<div class="actions" role="group" aria-label="Beheer">
 				<button
 					class="btn"
-					disabled={busy !== null || vm.encrypted || vm.power_state !== 'off'}
+					disabled={busy !== null || vm.encrypted || !['off', 'on'].includes(vm.power_state)}
 					title={vm.encrypted
 						? 'Versleutelde VM: wijzig hem in VMware Workstation'
-						: vm.power_state !== 'off'
-							? 'Alleen als de VM uit staat'
-							: 'vCPU, geheugen, netwerkadapters en ISO'}
+						: vm.power_state === 'on'
+							? 'De VM draait: alleen het netwerk van een adapter wisselen'
+							: vm.power_state !== 'off'
+								? 'Alleen als de VM uit staat of draait'
+								: 'vCPU, geheugen, netwerkadapters en ISO'}
 					onclick={() => (editing = true)}>Instellingen…</button
 				>
 				<button
@@ -234,7 +257,17 @@
 			<DeleteDialog {vm} onDeleted={vmDeleted} onClose={() => (deleting = false)} />
 		{/if}
 
-		<div class="columns">
+		<div
+			class="columns"
+			role="region"
+			aria-label="Console en details"
+			ondragover={onDragOver}
+			ondragleave={onDragLeave}
+			ondrop={onDrop}
+		>
+			{#if dropping}
+				<div class="drop" aria-hidden="true"><span>Loslaten om naast {vm.name} te zetten</span></div>
+			{/if}
 			<Console vm={vm} busy={busy !== null} onAction={run} onChanged={() => load(vm!.id)}>
 				{#snippet foot()}
 					<span>VMware Tools: {toolsLabel(vm!)}</span>
@@ -430,7 +463,27 @@
 	.status:empty {
 		display: none;
 	}
+	.drop {
+		position: absolute;
+		inset: 0;
+		z-index: 5;
+		display: grid;
+		place-items: center;
+		border: 2px dashed var(--accent);
+		border-radius: var(--radius-lg);
+		background: color-mix(in srgb, var(--accent-soft) 70%, transparent);
+		pointer-events: none;
+	}
+	.drop span {
+		font-weight: 600;
+		color: var(--accent);
+		background: var(--surface);
+		padding: 8px 16px;
+		border-radius: 999px;
+		box-shadow: 0 4px 16px rgb(0 0 0 / 0.12);
+	}
 	.columns {
+		position: relative;
 		display: flex;
 		gap: 16px;
 		flex-wrap: wrap;

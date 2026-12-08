@@ -10,6 +10,7 @@
 		KEYBOARD_MODES,
 		keysymFor,
 		SCALE_OPTIONS,
+		validScale,
 		wsUrl,
 		type Combo,
 		type KeyboardMode,
@@ -34,8 +35,10 @@
 		onAction: (button: ActionButton) => void;
 		onChanged: () => Promise<void>;
 		foot?: Snippet;
+		/** In een tegel (VM's naast elkaar): vul de tegel i.p.v. de rest van het venster. */
+		fill?: boolean;
 	}
-	let { vm, busy, onAction, onChanged, foot }: Props = $props();
+	let { vm, busy, onAction, onChanged, foot, fill = false }: Props = $props();
 
 	type Status = 'idle' | 'connecting' | 'connected' | 'closed';
 
@@ -59,7 +62,7 @@
 	let toggling = $state(false);
 	let toggleError = $state<string | null>(null);
 
-	let scale = $state<ScaleMode>(readPref<ScaleMode>('vmm.console.scale', 'fit'));
+	let scale = $state<ScaleMode>(validScale(readPref<unknown>('vmm.console.scale', 'fit')));
 	let autoRelease = $state(readPref<boolean>('vmm.console.autoRelease', true));
 	let keyboardMode = $state<KeyboardMode>(readPref<KeyboardMode>('vmm.console.keyboard', 'physical'));
 
@@ -96,7 +99,7 @@
 	);
 
 	// ---- schaal ----
-	// noVNC kent alleen "passend" (scaleViewport) of 100%. Voor 125%/150% vervangen we zijn
+	// noVNC kent alleen "passend" (scaleViewport) of 100%. Voor 150% vervangen we zijn
 	// interne _updateScale, zodat de vaste schaal ook blijft na een resolutiewissel in de gast.
 	// Getest met noVNC 1.7.0 (versie staat vast in package.json).
 	type RfbInternals = {
@@ -391,7 +394,7 @@
 
 <svelte:window onpointerdowncapture={onWindowPointerDown} onkeydown={onWindowKeydown} />
 
-<section class="console" class:fullscreen bind:this={rootEl} aria-label="Console">
+<section class="console" class:fullscreen class:fill bind:this={rootEl} aria-label="Console van {vm.name}">
 	<div class="console-bar">
 		<div class="scale" role="group" aria-label="Schaal">
 			{#each SCALE_OPTIONS as opt (opt.label)}
@@ -528,7 +531,7 @@
 	<div
 		class="screen-wrap"
 		bind:this={wrapEl}
-		style:height={!fullscreen && fitHeight ? `${fitHeight}px` : undefined}
+		style:height={!fullscreen && !fill && fitHeight ? `${fitHeight}px` : undefined}
 	>
 		<!-- noVNC tekent hierin; focusin/focusout volgen of het toetsenbord naar de VM gaat -->
 		<div
@@ -577,8 +580,8 @@
 			<div class="overlay" aria-live="polite">
 				{#if needPassword}
 					<form class="pw" onsubmit={sendPassword}>
-						<label for="vnc-pw">VNC-wachtwoord</label>
-						<input id="vnc-pw" type="password" autocomplete="off" bind:value={passwordInput} />
+						<label for="vnc-pw-{vm.id}">VNC-wachtwoord</label>
+						<input id="vnc-pw-{vm.id}" type="password" autocomplete="off" bind:value={passwordInput} />
 						<button class="btn primary small" type="submit">Verbinden</button>
 					</form>
 				{:else if status === 'connecting' || status === 'idle'}
@@ -619,6 +622,23 @@
 		background: var(--console-bg);
 		display: flex;
 		flex-direction: column;
+	}
+	.console.fill {
+		height: 100%;
+		flex: 1 1 auto;
+	}
+	.fill .screen-wrap {
+		flex: 1;
+		height: auto;
+		min-height: 0;
+	}
+	/* Smalle tegel: minder tekst in de balk. */
+	.fill .console-bar {
+		gap: 8px;
+		padding: 6px 8px;
+	}
+	.fill .toggle {
+		display: none;
 	}
 	.console.fullscreen {
 		border-radius: 0;

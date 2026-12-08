@@ -193,6 +193,8 @@ export interface AdapterSetting {
 
 /** Wijzigbare hardware; alleen als de VM uit staat (backend maakt eerst een backup). */
 export interface VMSettings {
+	/** Alleen lezen: VM draait; alleen naar deze netwerken kan een adapter nu wisselen. */
+	live_networks?: string[] | null;
 	cpus: number;
 	memory_mb: number;
 	adapters: AdapterSetting[];

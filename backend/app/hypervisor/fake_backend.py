@@ -35,6 +35,9 @@ from app.models import (
 from app.services.network_map import NetworkDef, build_networks
 from app.services.power import check_transition, state_after
 
+# Netwerken waar een draaiende nep-VM naartoe kan wisselen (zoals vmrest: met host-adapter).
+_FAKE_LIVE = {"vmnet0", "vmnet1", "vmnet8"}
+
 _NETWORKS = [
     NetworkDef("vmnet0", "Bridged (VMnet0)", NetworkType.BRIDGED),
     NetworkDef(
@@ -360,10 +363,41 @@ class FakeBackend(HypervisorBackend):
             ],
             iso_path=self._isos.get(vm_id),
             cd_available=True,
+            live_networks=sorted(_FAKE_LIVE) if vm.power_state == PowerState.ON else None,
         )
+
+    def _update_live(self, vm: VMDetail, settings: VMSettings) -> VMDetail:
+        """Zoals de echte backend: terwijl de VM draait alleen netwerken wisselen."""
+        old = {a.index: a for a in vm.adapters}
+        new = {a.index: a for a in settings.adapters}
+        if (
+            (settings.cpus, settings.memory_mb) != (vm.cpus, vm.memory_mb)
+            or settings.iso_path != self._isos.get(vm.id)
+            or old.keys() != new.keys()
+            or any(new[i].connected_at_power_on != old[i].connected_at_power_on for i in old)
+        ):
+            raise ActionNotAllowed(
+                "Terwijl de VM draait, kan alleen het netwerk van een bestaande adapter wisselen"
+            )
+        for i, a in new.items():
+            if a.network_id != old[i].network_id and a.network_id not in _FAKE_LIVE:
+                raise ActionNotAllowed(
+                    f"Naar {a.network_id} wisselen kan alleen als de VM uit staat"
+                )
+        vm.adapters = [
+            _adapter(i, new[i].network_id, a.mac or "", None, IpSource.UNKNOWN).model_copy(
+                update={"connected_at_power_on": a.connected_at_power_on, "mac": a.mac}
+            )
+            if new[i].network_id != a.network_id
+            else a
+            for i, a in old.items()
+        ]
+        return deepcopy(vm)
 
     async def update_settings(self, vm_id: str, settings: VMSettings) -> VMDetail:
         vm = self._vm(vm_id)
+        if vm.power_state == PowerState.ON:
+            return self._update_live(vm, settings)
         if vm.power_state != PowerState.OFF:
             raise ActionNotAllowed("De .vmx mag alleen gewijzigd worden als de VM uit staat")
         known = {n.id for n in await self.list_networks()}

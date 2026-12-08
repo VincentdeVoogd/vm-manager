@@ -4,6 +4,8 @@
 	import { formatGb, groupVms, POWER_COLOR, POWER_LABEL, vmResourceUsage } from '#lib/format.ts';
 	import { liveStatus } from '#lib/live.svelte.ts';
 	import { vmStore } from '#lib/state.svelte.ts';
+	import BulkPowerDialog from '#lib/components/BulkPowerDialog.svelte';
+	import { parseSplit, VM_DRAG_TYPE } from '#lib/split.ts';
 	import { layout } from '#lib/ui.svelte.ts';
 	import type { HostInfo } from '#lib/types.ts';
 	import { resolve } from '$app/paths';
@@ -12,9 +14,18 @@
 
 	let { children }: LayoutProps = $props();
 	let host = $state<HostInfo | null>(null);
+	let bulkOpen = $state(false);
 
 	const groups = $derived(groupVms(vmStore.vms));
 	const currentId = $derived(page.params.id);
+	// In de weergave "naast elkaar" zijn alle getoonde VM's "huidig" in de lijst.
+	const shown = $derived(
+		page.url.pathname.endsWith('/machines/split')
+			? parseSplit(page.url.searchParams.get('vms'))
+			: currentId
+				? [currentId]
+				: []
+	);
 
 	const LIVE_LABEL = {
 		live: 'Live status',
@@ -65,13 +76,30 @@
 
 			{#each groups as group (group.title)}
 				<section>
-					<h2 class="group-title">{group.title} <span>({group.vms.length})</span></h2>
+					<div class="group-head">
+						<h2 class="group-title">{group.title} <span>({group.vms.length})</span></h2>
+						{#if group.title === 'Actief'}
+							<button class="all-off" type="button" onclick={() => (bulkOpen = true)} title="Alle draaiende VM's afsluiten of uitzetten">
+								<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"
+									><path d="M12 3v9"></path><path d="M6.4 6.4a8 8 0 1 0 11.2 0"></path></svg
+								>
+								Alles uit
+							</button>
+						{/if}
+					</div>
 					<ul>
 						{#each group.vms as vm (vm.id)}
 							<li>
 								<a
 									href={resolve('/machines/[id]', { id: vm.id })}
-									aria-current={vm.id === currentId ? 'page' : undefined}
+									aria-current={shown.includes(vm.id) ? 'page' : undefined}
+									draggable="true"
+									ondragstart={(e) => {
+										// Op een console slepen = naast elkaar zetten (zie split.ts).
+										e.dataTransfer?.setData(VM_DRAG_TYPE, vm.id);
+										e.dataTransfer?.setData('text/plain', vm.name);
+										if (e.dataTransfer) e.dataTransfer.effectAllowed = 'copyLink';
+									}}
 									title={layout.vmListCollapsed
 										? `${vm.name} (${POWER_LABEL[vm.power_state].toLowerCase()})`
 										: undefined}
@@ -122,7 +150,7 @@
 				></span>
 				{LIVE_LABEL[liveStatus.state]}
 			</div>
-			{#if currentId && memory}
+			{#if shown.length && memory}
 				<div class="ram" title="Blauw gearceerd: toegewezen aan actieve VM's">
 					<div class="ram-text">
 						<span>RAM</span>
@@ -151,6 +179,8 @@
 		{@render children()}
 	</main>
 </div>
+
+{#if bulkOpen}<BulkPowerDialog onClose={() => (bulkOpen = false)} />{/if}
 
 <style>
 	.layout {
@@ -241,6 +271,39 @@
 		gap: 18px;
 		overflow-y: auto;
 		flex-grow: 1;
+	}
+	.group-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+		padding-bottom: 6px;
+	}
+	.group-head .group-title {
+		padding-bottom: 0;
+	}
+	.all-off {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		font: inherit;
+		font-size: 11px;
+		font-weight: 600;
+		color: var(--danger);
+		background: none;
+		border: 1px solid var(--danger-border);
+		border-radius: 999px;
+		padding: 2px 8px;
+		cursor: pointer;
+	}
+	.all-off:hover {
+		background: var(--error-bg);
+	}
+	.all-off:focus-visible {
+		outline: 2px solid var(--accent);
+	}
+	aside.collapsed .all-off {
+		display: none;
 	}
 	.group-title {
 		font-size: 11px;

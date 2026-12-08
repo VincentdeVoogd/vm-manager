@@ -1,6 +1,8 @@
 <script lang="ts">
 	// Instellingen van een VM: vCPU's, geheugen, netwerkadapters en ISO.
-	// Alleen als de VM uit staat; de backend maakt eerst een backup van de .vmx.
+	// VM uit: alles (de backend maakt eerst een backup van de .vmx).
+	// VM draait: alleen het netwerk van een adapter wisselen, naar netwerken die VMware live
+	// kan wisselen (settings.live_networks); VMware past dan zelf de .vmx aan.
 	import { onMount } from 'svelte';
 	import { api, ApiError } from '#lib/api.ts';
 	import {
@@ -35,6 +37,7 @@
 	const isoProblem = $derived(edited ? isoError(edited.iso_path) : null);
 	const warnings = $derived(edited ? settingsWarnings(edited, hostTotalMb) : []);
 	const dirty = $derived(original && edited ? isDirty(original, edited) : false);
+	const live = $derived(original?.live_networks ?? null);
 
 	onMount(() => {
 		dialog.showModal();
@@ -100,10 +103,17 @@
 		{:else if !edited}
 			<p class="hint">Instellingen laden…</p>
 		{:else}
+			{#if live}
+				<p class="live-note" role="note">
+					<strong>De VM draait.</strong> Je kunt nu alleen een adapter naar een ander netwerk verplaatsen;
+					VMware verbindt hem binnen enkele seconden opnieuw. Interne VMnets zonder host-adapter en LAN
+					segments kunnen pas als de VM uit staat.
+				</p>
+			{/if}
 			<div class="row">
 				<label class="field">
 					<span>Processors (vCPU)</span>
-					<select bind:value={edited.cpus} disabled={working}>
+					<select bind:value={edited.cpus} disabled={working || !!live}>
 						{#each cpuOptions(original?.cpus ?? 1) as n (n)}
 							<option value={n}>{n}</option>
 						{/each}
@@ -111,7 +121,7 @@
 				</label>
 				<label class="field">
 					<span>Geheugen</span>
-					<select bind:value={edited.memory_mb} disabled={working}>
+					<select bind:value={edited.memory_mb} disabled={working || !!live}>
 						{#each memoryOptions(original?.memory_mb ?? 1024) as mb (mb)}
 							<option value={mb}>{memoryLabel(mb)}</option>
 						{/each}
@@ -130,23 +140,28 @@
 									<option value={adapter.network_id}>{adapter.network_id} (onbekend)</option>
 								{/if}
 								{#each choices as n (n.id)}
-									<option value={n.id}>{networkOption(n)}</option>
+									{@const blocked = !!live && !live.includes(n.id) && n.id !== original?.adapters[i]?.network_id}
+									<option value={n.id} disabled={blocked}
+										>{networkOption(n)}{blocked ? ' — VM moet uit' : ''}</option
+									>
 								{/each}
 							</select>
 						</label>
 						<label class="check">
-							<input type="checkbox" bind:checked={adapter.connected_at_power_on} />
+							<input type="checkbox" bind:checked={adapter.connected_at_power_on} disabled={!!live} />
 							Verbonden bij starten
 						</label>
-						<button
-							type="button"
-							class="btn small"
-							aria-label="{adapterName(adapter.index, i)} verwijderen"
-							onclick={() => edited!.adapters.splice(i, 1)}>Verwijderen</button
-						>
+						{#if !live}
+							<button
+								type="button"
+								class="btn small"
+								aria-label="{adapterName(adapter.index, i)} verwijderen"
+								onclick={() => edited!.adapters.splice(i, 1)}>Verwijderen</button
+							>
+						{/if}
 					</div>
 				{/each}
-				{#if edited.adapters.length < 10}
+				{#if edited.adapters.length < 10 && !live}
 					<button type="button" class="btn small add" onclick={addAdapter}>+ Adapter toevoegen</button>
 				{/if}
 				<p class="hint">
@@ -167,7 +182,7 @@
 					class="mono"
 					aria-invalid={isoProblem ? 'true' : undefined}
 					aria-describedby="iso-hint"
-					disabled={working || !edited.cd_available}
+					disabled={working || !edited.cd_available || !!live}
 				/>
 				{#if !edited.cd_available}
 					<span id="iso-hint" class="hint">Deze VM heeft geen cd-station (toe te voegen in VMware).</span>
@@ -188,7 +203,9 @@
 		{#if error}<p class="field-error" role="alert">{error}</p>{/if}
 
 		<div class="buttons">
-			<span class="hint">Er komt eerst een backup van de .vmx.</span>
+			<span class="hint"
+				>{live ? 'VMware past de .vmx zelf aan.' : 'Er komt eerst een backup van de .vmx.'}</span
+			>
 			<button type="button" class="btn" onclick={() => cancel()} disabled={working}>Annuleren</button>
 			<button type="submit" class="btn primary" disabled={working || !dirty || !!isoProblem}
 				>{working ? 'Opslaan…' : 'Opslaan'}</button
@@ -222,6 +239,16 @@
 		margin: 0;
 		word-break: break-word;
 	}
+	.live-note {
+		margin: 0;
+		font-size: 13px;
+		line-height: 1.45;
+		color: var(--info-fg);
+		background: var(--info-bg);
+		border: 1px solid var(--info-border);
+		border-radius: var(--radius);
+		padding: 8px 10px;
+	}
 	.row {
 		display: grid;
 		grid-template-columns: 1fr 1fr;
@@ -236,6 +263,10 @@
 	}
 	.grow {
 		flex-grow: 1;
+		min-width: 0;
+	}
+	.grow select {
+		width: 100%;
 		min-width: 0;
 	}
 	input:not([type='checkbox']),

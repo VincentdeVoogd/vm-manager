@@ -1,13 +1,17 @@
 // Hulpfuncties voor de VNC-console (zonder DOM, dus testbaar).
 
-export type ScaleMode = 'fit' | 1 | 1.25 | 1.5;
+export type ScaleMode = 'fit' | 1 | 1.5;
 
 export const SCALE_OPTIONS: { mode: ScaleMode; label: string }[] = [
 	{ mode: 'fit', label: 'Passend' },
 	{ mode: 1, label: '100%' },
-	{ mode: 1.25, label: '125%' },
 	{ mode: 1.5, label: '150%' }
 ];
+
+/** Opgeslagen schaal lezen; oude of onbekende waarden (bv. 125% van vroeger) worden 'Passend'. */
+export function validScale(value: unknown): ScaleMode {
+	return SCALE_OPTIONS.some((o) => o.mode === value) ? (value as ScaleMode) : 'fit';
+}
 
 /** X11-keysyms (zoals VNC ze verwacht) + de bijhorende KeyboardEvent.code. */
 export interface Key {

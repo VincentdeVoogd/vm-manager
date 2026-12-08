@@ -152,6 +152,13 @@ class VMSettings(BaseModel):
     cd_available: bool = Field(
         default=False, description="Alleen lezen: heeft de VM een cd-station"
     )
+    live_networks: list[str] | None = Field(
+        default=None,
+        description=(
+            "Alleen lezen: de VM draait. Dan kan alleen het netwerk van een bestaande adapter "
+            "wisselen, en alleen naar deze netwerken. None = de VM staat uit (alles kan)."
+        ),
+    )
 
     @field_validator("adapters")
     @classmethod

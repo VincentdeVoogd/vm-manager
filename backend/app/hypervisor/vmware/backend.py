@@ -25,7 +25,13 @@ from app.hypervisor.base import (
 from app.hypervisor.vmware.keymap import KEYMAP_NAME, KeymapError
 from app.hypervisor.vmware.netconfig import NatConfig, VMwareNetConfig
 from app.hypervisor.vmware.process import VmrestLauncher
-from app.hypervisor.vmware.settings import SettingsError, settings_from_vmx, settings_updates
+from app.hypervisor.vmware.settings import (
+    SettingsError,
+    live_nic_changes,
+    settings_from_vmx,
+    settings_updates,
+    vmrest_nic_target,
+)
 from app.hypervisor.vmware.snapshots import VmsdInfo, read_vmsd, without_missing_clones
 from app.hypervisor.vmware.vmrest import AuthCheck, VmrestClient, VmrestVM, VmrestVmnet
 from app.hypervisor.vmware.vmrun import Vmrun, VmrunError, normalize_path
@@ -975,7 +981,15 @@ class VMwareBackend(HypervisorBackend):
                 "Versleutelde VM: de instellingen zitten versleuteld in de .vmx. "
                 "Wijzig ze via VMware Workstation zelf."
             )
-        return settings_from_vmx(vmx, await asyncio.to_thread(self._nat_device))
+        settings = settings_from_vmx(vmx, await asyncio.to_thread(self._nat_device))
+        if await self._power(vm, _RunningVMs(self.vmrun)) == PowerState.ON:
+            settings.live_networks = sorted(await self._live_networks())
+        return settings
+
+    async def _live_networks(self) -> set[str]:
+        """Netwerken waar vmrest een draaiende VM naartoe kan wisselen: bridged + de VMnets
+        die vmrest kent (NAT en VMnets met een host-adapter)."""
+        return {"vmnet0"} | {v.name.lower() for v in await self.vmrest.list_vmnets()}
 
     async def update_settings(self, vm_id: str, settings: VMSettings) -> VMDetail:
         if settings.iso_path is not None:
@@ -983,6 +997,9 @@ class VMwareBackend(HypervisorBackend):
         known = {n.id for n in await self.list_networks()}
         async with self._lock_for(vm_id):
             vm = await self._find_vm(vm_id)
+            if await self._power(vm, _RunningVMs(self.vmrun)) == PowerState.ON:
+                await self._update_live(vm, settings)
+                return await self.get_vm(vm_id)
             path, vmx = await self._writable_vmx(vm)  # VM uit, niet versleuteld
             nat_device = await asyncio.to_thread(self._nat_device)
             try:
@@ -994,6 +1011,35 @@ class VMwareBackend(HypervisorBackend):
             if updates:
                 await self._write(path, updates)
         return await self.get_vm(vm_id)
+
+    async def _update_live(self, vm: VmrestVM, settings: VMSettings) -> None:
+        """VM draait: alleen netwerken wisselen, via vmrest (VMware schrijft zelf de .vmx)."""
+        vmx = await asyncio.to_thread(self._read_vmx, vm)
+        if not vmx or is_encrypted(vmx):
+            raise ActionNotAllowed("De instellingen van deze VM zijn niet leesbaar")
+        nat_device = await asyncio.to_thread(self._nat_device)
+        try:
+            changes = live_nic_changes(
+                vmx, settings, live_networks=await self._live_networks(), nat_device=nat_device
+            )
+        except SettingsError as exc:
+            raise ActionNotAllowed(str(exc)) from exc
+        if not changes:
+            return
+        by_mac = {
+            (n.mac_address or "").lower(): n.index for n in await self.vmrest.list_nics(vm.id)
+        }
+        for mac, network_id in changes:
+            index = by_mac.get(mac)
+            if index is None:
+                raise ActionFailed(f"vmrest kent de adapter met MAC {mac} niet")
+            kind, vmnet = vmrest_nic_target(network_id, nat_device)
+            try:
+                await self.vmrest.update_nic(vm.id, index, kind, vmnet)
+            except HypervisorUnavailable:
+                raise
+            except HypervisorError as exc:
+                raise ActionFailed(f"VMware kon het netwerk niet wisselen: {exc}") from exc
 
     async def mount_tools(self, vm_id: str) -> None:
         async with self._lock_for(vm_id):

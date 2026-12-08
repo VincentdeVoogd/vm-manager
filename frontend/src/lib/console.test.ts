@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { comboEvents, KEY_COMBOS, keysymFor, PHYSICAL_KEYSYMS, wsUrl } from './console';
+import { comboEvents, KEY_COMBOS, keysymFor, PHYSICAL_KEYSYMS, SCALE_OPTIONS, validScale, wsUrl } from './console';
 
 describe('comboEvents', () => {
 	it('drukt in volgorde en laat omgekeerd los', () => {
@@ -65,5 +65,14 @@ describe('fysieke toetsen', () => {
 	it('elke keysym wijst naar één toets (geen dubbele)', () => {
 		const values = Object.values(PHYSICAL_KEYSYMS);
 		expect(new Set(values).size).toBe(values.length);
+	});
+});
+
+describe('schaal', () => {
+	it('alleen Passend, 100% en 150%; oude 125% wordt Passend', () => {
+		expect(SCALE_OPTIONS.map((o) => o.label)).toEqual(['Passend', '100%', '150%']);
+		expect(validScale(1.5)).toBe(1.5);
+		expect(validScale(1.25)).toBe('fit');
+		expect(validScale('rommel')).toBe('fit');
 	});
 });

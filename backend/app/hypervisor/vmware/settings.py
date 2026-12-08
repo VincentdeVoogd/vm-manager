@@ -208,3 +208,67 @@ def _iso_updates(
         f"{cd}.fileName": wanted.iso_path,
         f"{cd}.startConnected": "TRUE",
     }
+
+
+# ---------- terwijl de VM draait: alleen het netwerk wisselen (via vmrest) ----------
+#
+# vmrest kan het netwerk van een draaiende VM wisselen (PUT /vms/{id}/nic/{n}); VMware past
+# dan zelf de .vmx aan en verbindt de adapter opnieuw. Gemeten op WS 17: dat lukt voor
+# bridged, NAT en VMnets met een host-adapter (wat GET /vmnet teruggeeft). Interne VMnets
+# zonder host-adapter en LAN segments kent vmrest niet: daarvoor moet de VM uit.
+
+_LIVE_ONLY = (
+    "Terwijl de VM draait, kan alleen het netwerk van een bestaande adapter wisselen. "
+    "Zet de VM uit voor andere wijzigingen."
+)
+
+
+def vmrest_nic_target(network_id: str, nat_device: str) -> tuple[str, str]:
+    """(type, vmnet) voor de body van vmrest. vmnet alleen bij custom (anders weigert hij)."""
+    if network_id == "vmnet0":
+        return "bridged", ""
+    if network_id == nat_device:
+        return "nat", ""
+    if network_id == "vmnet1":
+        return "hostonly", ""
+    return "custom", network_id
+
+
+def live_nic_changes(
+    vmx: dict[str, str],
+    wanted: VMSettings,
+    *,
+    live_networks: set[str],
+    nat_device: str = "vmnet8",
+) -> list[tuple[str, str]]:
+    """Welke adapters (MAC) naar welk netwerk moeten. Alles behalve het netwerk moet gelijk
+    blijven; anders SettingsError."""
+    current = settings_from_vmx(vmx, nat_device)
+    same_hw = (
+        wanted.cpus == current.cpus
+        and wanted.memory_mb == current.memory_mb
+        and wanted.iso_path == current.iso_path
+    )
+    old = {a.index: a for a in current.adapters}
+    new = {a.index: a for a in wanted.adapters}
+    if not same_hw or old.keys() != new.keys():
+        raise SettingsError(_LIVE_ONLY)
+    macs = {a.index: a.mac for a in adapters_from_vmx(vmx)}
+    changes: list[tuple[str, str]] = []
+    for index, a in new.items():
+        if a.connected_at_power_on != old[index].connected_at_power_on:
+            raise SettingsError(_LIVE_ONLY)
+        if a.network_id == old[index].network_id:
+            continue
+        if a.network_id not in live_networks:
+            raise SettingsError(
+                f"Naar {a.network_id} wisselen kan alleen als de VM uit staat "
+                "(VMware kan dat netwerk niet wisselen terwijl de VM draait)."
+            )
+        mac = macs.get(index)  # type: ignore[arg-type]
+        if not mac:
+            raise SettingsError(
+                f"Adapter {index + 1} heeft nog geen MAC-adres; zet de VM uit om te wisselen"
+            )
+        changes.append((mac, a.network_id))
+    return changes

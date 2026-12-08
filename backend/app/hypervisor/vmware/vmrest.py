@@ -52,6 +52,17 @@ class VmrestVmnets(_Model):
     vmnets: list[VmrestVmnet] = []
 
 
+class VmrestNic(_Model):
+    index: int  # vmrest telt vanaf 1, en niet per se gelijk aan ethernetN: koppel op MAC
+    type: str
+    vmnet: str | None = None
+    mac_address: str | None = Field(default=None, alias="macAddress")
+
+
+class VmrestNics(_Model):
+    nics: list[VmrestNic] = []
+
+
 class VmrestMacToIp(_Model):
     mac: str
     ip: str
@@ -200,6 +211,20 @@ class VmrestClient:
 
     async def get_mac_to_ip(self, vmnet: str) -> list[VmrestMacToIp]:
         return VmrestMacToIps.model_validate(await self._get(f"/vmnet/{vmnet}/mactoip")).mactoips
+
+    async def list_nics(self, vm_id: str) -> list[VmrestNic]:
+        data = await self._get(f"/vms/{vm_id}/nic", vm_id=vm_id)
+        return VmrestNics.model_validate(data).nics
+
+    async def update_nic(self, vm_id: str, index: int, kind: str, vmnet: str) -> None:
+        """PUT /vms/{id}/nic/{index}: werkt ook terwijl de VM draait (VMware verbindt de
+        adapter dan na enkele seconden opnieuw). ``vmnet`` alleen bij custom, anders leeg."""
+        await self._request(
+            "PUT",
+            f"/vms/{vm_id}/nic/{index}",
+            vm_id=vm_id,
+            content=json.dumps({"type": kind, "vmnet": vmnet}),
+        )
 
     async def set_power(self, vm_id: str, operation: str) -> VmrestPower:
         """PUT /vms/{id}/power met als body: on, off, shutdown, suspend, pause of unpause.
