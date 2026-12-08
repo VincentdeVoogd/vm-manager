@@ -26,6 +26,7 @@
 		type GuestAction,
 		type GuestLayout
 	} from '#lib/guest.ts';
+	import { useNativeCursor } from '#lib/native-cursor.ts';
 	import type { VMDetail } from '#lib/types.ts';
 	import { onMount, type Snippet } from 'svelte';
 
@@ -181,6 +182,7 @@
 				credentials: session.password ? { password: session.password } : undefined,
 				wsProtocols: ['binary']
 			});
+			useNativeCursor(r);
 			hookScale(r);
 			hookKeyboard(r);
 			r.background = '#0b1220';

@@ -128,7 +128,16 @@ def main(argv: list[str] | None = None) -> None:
         from app.main import app
 
         # log_config=None: uvicorn logt via onze root-logger (het bestand), niet naar stdout.
-        uvicorn.run(app, host=HOST, port=args.port, log_config=None, access_log=False)
+        # ws_per_message_deflate=False: geen compressie op WebSockets. Alles is lokaal, dus
+        # comprimeren spaart niets uit en kost per beeldupdate rekentijd (= vertraging).
+        uvicorn.run(
+            app,
+            host=HOST,
+            port=args.port,
+            log_config=None,
+            access_log=False,
+            ws_per_message_deflate=False,
+        )
     except Exception:
         log.exception("Backend gestopt door een fout")
         raise
