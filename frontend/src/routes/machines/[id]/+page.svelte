@@ -33,6 +33,15 @@
 	let cloning = $state(false);
 	let editing = $state(false);
 	let deleting = $state(false);
+	let moreOpen = $state(false);
+
+	// Menu "Meer" sluiten bij een klik ernaast of Escape (capture: de console vangt klikken af).
+	function onWindowPointerDown(e: PointerEvent) {
+		if (moreOpen && !(e.target as Element).closest('.more')) moreOpen = false;
+	}
+	function onWindowKeydown(e: KeyboardEvent) {
+		if (e.key === 'Escape') moreOpen = false;
+	}
 	// Alleen verbonden adapters; de rest achter een knop (geldt per bezoek).
 	let showAllAdapters = $state(false);
 	const hiddenAdapters = $derived(vm?.adapters.filter((a) => !a.connected_at_power_on).length ?? 0);
@@ -158,6 +167,8 @@
 
 <svelte:head><title>{vm?.name ?? 'VM'} · VM Manager</title></svelte:head>
 
+<svelte:window onpointerdowncapture={onWindowPointerDown} onkeydown={onWindowKeydown} />
+
 {#if loadError && !vm}
 	<div class="alert error" role="alert">{loadError}</div>
 {:else if !vm}
@@ -183,12 +194,13 @@
 			</div>
 			<div class="actions" role="group" aria-label="Acties">
 				{#each actionsFor(vm.power_state) as b (b.label)}
-					<button class="btn {b.variant}" disabled={busy !== null} onclick={() => run(b)}>{b.label}</button>
+					<button class="btn small {b.variant}" disabled={busy !== null} onclick={() => run(b)}
+						>{b.label}</button
+					>
 				{/each}
-			</div>
-			<div class="actions" role="group" aria-label="Beheer">
+				<span class="sep" aria-hidden="true"></span>
 				<button
-					class="btn"
+					class="btn small"
 					disabled={busy !== null || vm.encrypted || !['off', 'on'].includes(vm.power_state)}
 					title={vm.encrypted
 						? 'Versleutelde VM: wijzig hem in VMware Workstation'
@@ -199,22 +211,46 @@
 								: 'vCPU, geheugen, netwerkadapters en ISO'}
 					onclick={() => (editing = true)}>Instellingen…</button
 				>
-				<button
-					class="btn"
-					disabled={busy !== null || vm.encrypted}
-					title={vm.encrypted ? 'Versleutelde VM: kloon hem in VMware Workstation' : undefined}
-					onclick={() => (cloning = true)}>Klonen…</button
-				>
-				<button
-					class="btn"
-					disabled={busy !== null || vm.encrypted || vm.power_state !== 'off'}
-					title={vm.power_state !== 'off' ? 'Alleen als de VM uit staat' : undefined}
-					aria-pressed={vm.is_template}
-					onclick={toggleTemplate}>{vm.is_template ? 'Geen template meer' : 'Maak template'}</button
-				>
-				<button class="btn danger" disabled={busy !== null} onclick={() => (deleting = true)}
-					>Verwijderen…</button
-				>
+				<div class="more">
+					<button
+						class="btn small"
+						aria-haspopup="menu"
+						aria-expanded={moreOpen}
+						disabled={busy !== null}
+						onclick={() => (moreOpen = !moreOpen)}>Meer ▾</button
+					>
+					{#if moreOpen}
+						<div class="more-menu" role="menu">
+							<button
+								role="menuitem"
+								disabled={vm.encrypted}
+								title={vm.encrypted ? 'Versleutelde VM: kloon hem in VMware Workstation' : undefined}
+								onclick={() => {
+									moreOpen = false;
+									cloning = true;
+								}}>Klonen…</button
+							>
+							<button
+								role="menuitemcheckbox"
+								aria-checked={vm.is_template}
+								disabled={vm.encrypted || vm.power_state !== 'off'}
+								title={vm.power_state !== 'off' ? 'Alleen als de VM uit staat' : undefined}
+								onclick={() => {
+									moreOpen = false;
+									toggleTemplate();
+								}}>{vm.is_template ? 'Geen template meer' : 'Maak template'}</button
+							>
+							<button
+								role="menuitem"
+								class="danger"
+								onclick={() => {
+									moreOpen = false;
+									deleting = true;
+								}}>Verwijderen…</button
+							>
+						</div>
+					{/if}
+				</div>
 			</div>
 		</div>
 
@@ -411,7 +447,7 @@
 	.page {
 		display: flex;
 		flex-direction: column;
-		gap: 16px;
+		gap: 12px;
 	}
 	.loading {
 		color: var(--muted);
@@ -425,11 +461,11 @@
 	.title {
 		display: flex;
 		flex-direction: column;
-		gap: 4px;
+		gap: 2px;
 		margin-right: auto;
 	}
 	h1 {
-		font-size: 22px;
+		font-size: 20px;
 		display: flex;
 		align-items: center;
 		gap: 8px;
@@ -457,8 +493,58 @@
 	}
 	.actions {
 		display: flex;
-		gap: 8px;
+		align-items: center;
+		gap: 6px;
 		flex-wrap: wrap;
+	}
+	.sep {
+		width: 1px;
+		height: 20px;
+		margin: 0 4px;
+		background: var(--border);
+	}
+	.more {
+		position: relative;
+	}
+	.more-menu {
+		position: absolute;
+		right: 0;
+		top: calc(100% + 4px);
+		z-index: 20;
+		min-width: 190px;
+		display: flex;
+		flex-direction: column;
+		padding: 4px;
+		background: var(--surface);
+		color: var(--text);
+		border: 1px solid var(--border);
+		border-radius: var(--radius);
+		box-shadow: 0 10px 30px rgb(0 0 0 / 0.25);
+	}
+	.more-menu button {
+		background: none;
+		border: 0;
+		border-radius: 6px;
+		padding: 7px 10px;
+		font: inherit;
+		font-size: 13px;
+		text-align: left;
+		color: var(--text);
+		cursor: pointer;
+	}
+	.more-menu button:hover:not(:disabled) {
+		background: var(--accent-soft);
+	}
+	.more-menu button:focus-visible {
+		outline: 2px solid var(--accent);
+		outline-offset: -2px;
+	}
+	.more-menu button:disabled {
+		opacity: 0.5;
+		cursor: not-allowed;
+	}
+	.more-menu .danger {
+		color: var(--danger);
 	}
 	.status:empty {
 		display: none;

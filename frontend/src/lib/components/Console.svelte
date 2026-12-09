@@ -482,9 +482,12 @@
 			{/each}
 		</div>
 
-		<label class="toggle" title="Verlaat de muis de console, dan gaat het toetsenbord terug naar de app">
+		<label
+			class="toggle"
+			title="Muis automatisch vrijgeven: verlaat de muis de console, dan gaat het toetsenbord terug naar de app"
+		>
 			<input type="checkbox" bind:checked={autoRelease} />
-			Muis automatisch vrijgeven
+			Muis vrijgeven
 		</label>
 
 		<div class="bar-right">
@@ -850,7 +853,8 @@
 	.bar-right {
 		margin-left: auto;
 		display: flex;
-		gap: 8px;
+		flex-wrap: wrap;
+		gap: 6px;
 	}
 	.keys {
 		position: relative;
