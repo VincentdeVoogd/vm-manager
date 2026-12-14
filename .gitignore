@@ -7,3 +7,11 @@ __pycache__/
 *.log
 backend/dist/
 backend/build/
+
+# Documenten die niet bij het project horen (Word, Excel, PowerPoint, PDF)
+*.docx
+*.doc
+*.xlsx
+*.xls
+*.pptx
+*.pdf
